@@ -642,7 +642,7 @@ fn score_folder(
         let age_days = now_secs.saturating_sub(f.modified_secs) as f32 / 86_400.0;
         habit += W_ACTIVITY * (-age_days / 60.0).exp();
         // Racine, ou dossier au nom de racine (« Documents » dans OneDrive) : trop vague.
-        if f.depth == 0 || (!f.name_stems.is_empty() && f.name_stems.iter().all(|s| crate::scan::is_generic_root_stem(s))) {
+        if f.depth == 0 || crate::scan::is_container_name(&f.name_stems) {
             penalty += 0.3;
         }
         if f.is_code_project {

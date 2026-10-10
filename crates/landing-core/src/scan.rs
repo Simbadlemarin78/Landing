@@ -154,6 +154,18 @@ pub fn is_generic_root_stem(s: &str) -> bool {
     GENERIC_ROOT_STEMS.iter().any(|w| crate::text::stem(w) == s)
 }
 
+/// Noms de conteneurs (« Documents », « Bureau », « OneDrive »…), sans les noms de
+/// types (« Photos », « Vidéos ») qui, eux, sont de vraies destinations.
+const CONTAINER_STEMS: &[&str] = &[
+    "document", "documents", "desktop", "bureau", "onedrive", "dropbox", "google", "drive", "icloud", "personnel",
+    "personal", "user", "mes", "my",
+];
+
+/// Dossier dont le nom est celui d'un conteneur (« Documents » dans OneDrive) : trop vague.
+pub fn is_container_name(stems: &[String]) -> bool {
+    !stems.is_empty() && stems.iter().all(|s| CONTAINER_STEMS.iter().any(|w| crate::text::stem(w) == *s))
+}
+
 /// Clé de comparaison d'un chemin (insensible à la casse sous Windows).
 pub fn path_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");

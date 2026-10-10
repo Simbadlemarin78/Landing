@@ -493,7 +493,8 @@ const NOT_A_TITLE: &[&str] = &[
     "page ", "this is", "dear ", "bonjour", "madame", "monsieur", "objet", "ref ", "réf", "date", "tel", "tél",
     "http", "www", "copyright", "©", "imprim", "print", "généré", "generated", "voucher", "invoice no", "n°",
     "version", "draft", "brouillon", "confidentiel", "confidential", "sommaire", "table des matières", "contents",
-    "name", "nom :", "nom et prénom", "prénom", "email", "e-mail", "mail :", "phone", "téléphone", "address", "adresse",
+    "name", "surname", "first name", "last name", "nom :", "nom et prénom", "prénom", "email", "e-mail", "mail :",
+    "phone", "téléphone", "address", "adresse",
 ];
 
 const MONTHS: &[&str] = &[
@@ -601,7 +602,8 @@ pub fn propose_names(file_name: &str, ctx: &NameContext) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |s: String| {
         let s = sanitize_component(&s);
-        if !s.is_empty() && !out.iter().any(|o| o.to_lowercase() == s.to_lowercase()) && out.len() < 3 {
+        // Doublons à la casse et aux apostrophes près (« CHAPITRE 3 Révisions d’algèbre »).
+        if !s.is_empty() && !out.iter().any(|o| fold(o) == fold(&s)) && out.len() < 3 {
             out.push(s);
         }
     };
