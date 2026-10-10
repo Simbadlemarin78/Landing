@@ -201,7 +201,7 @@ pub fn stems(s: &str) -> Vec<String> {
 const DEVICE_WORDS: &[&str] = &[
     "whatsapp", "whats", "what", "app", "img", "image", "photo", "pxl", "dcim", "vid", "screenshot", "screen",
     "capture", "ecran", "camscanner", "scanner", "snapchat", "snap", "telegram", "messenger", "instagram",
-    "facebook", "ptt", "signal",
+    "facebook", "ptt", "signal", "drive", "onedrive", "dropbox", "wetransfer", "icloud", "page",
 ];
 
 /// Mot d'appareil ou d'application (`WhatsApp`, `IMG`, `Capture`…), sans accents ni majuscules exigés.

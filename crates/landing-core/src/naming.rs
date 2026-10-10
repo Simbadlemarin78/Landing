@@ -580,6 +580,22 @@ fn kind_label(kind: FileKind) -> &'static str {
     }
 }
 
+/// Le titre déclaré dans les propriétés d'un document est souvent celui du modèle
+/// réutilisé (« Materials for Energy [PHY563] » dans un cours d'économie circulaire) :
+/// on ne le garde que s'il partage au moins un mot avec les mots-clés du contenu.
+pub fn title_fits_content(title: &str, content_stems: &[String]) -> bool {
+    if content_stems.len() < 8 {
+        return true; // trop peu de texte pour en juger
+    }
+    let words: Vec<String> = crate::text::stems(title).into_iter().filter(|s| s.chars().any(|c| c.is_alphabetic())).collect();
+    if words.is_empty() {
+        return false;
+    }
+    let shared = words.iter().filter(|s| content_stems.contains(s)).count();
+    // Au moins la moitié des mots du titre se retrouvent dans le texte.
+    shared * 2 >= words.len()
+}
+
 /// Contexte disponible pour proposer des noms.
 #[derive(Debug, Clone, Default)]
 pub struct NameContext {
@@ -738,6 +754,20 @@ mod tests {
         let t = title_from_text(ticket);
         assert!(t.as_deref().map(|t| !t.starts_with("This is") && !t.starts_with("Voucher")).unwrap_or(true), "{t:?}");
         assert_eq!(title_from_text(""), None);
+    }
+
+    #[test]
+    fn stale_declared_titles_are_dropped() {
+        let content: Vec<String> = crate::text::keywords(
+            "Life cycle assessment and circular economy. Session 3: recycling, reuse, LCA of materials, circular business models, economy.",
+            30,
+        )
+        .into_iter()
+        .map(|k| k.stem)
+        .collect();
+        assert!(!title_fits_content("Materials for Energy [PHY563] Chemical Energy Materials 08 02 2017", &content));
+        assert!(title_fits_content("Circular economy - session 3", &content));
+        assert!(title_fits_content("Anything", &[]));
     }
 
     #[test]

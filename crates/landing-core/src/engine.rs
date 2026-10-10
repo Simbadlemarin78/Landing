@@ -810,7 +810,10 @@ pub fn suggest(
             None => folders.push(cand.clone()),
         }
     }
-    let best_evidence = folders.first().map(|s| s.evidence).unwrap_or(0.0);
+    // Une racine (« Bureau », « Documents ») n'est qu'un repli : elle ne dispense pas de
+    // proposer un nouveau dossier quand rien de précis ne colle.
+    let is_root = |p: &Path| index.find(p).map(|i| index.folders[i].depth == 0).unwrap_or(false);
+    let best_evidence = folders.iter().find(|s| !is_root(&s.path)).map(|s| s.evidence).unwrap_or(0.0);
 
     // Repli : la racine adaptée au type de fichier.
     if folders.len() < k {

@@ -814,9 +814,12 @@ pub fn root_label(r: &Root) -> String {
 
 /// Contexte de nommage : site, titre déclaré, titre déduit du texte, mots-clés.
 fn name_context(host: Option<String>, extracted: Option<&Extracted>, content: &[Keyword]) -> NameContext {
+    let stems: Vec<String> = content.iter().map(|k| k.stem.clone()).collect();
     NameContext {
         host,
-        document_title: extracted.and_then(|x| x.title.clone()),
+        document_title: extracted
+            .and_then(|x| x.title.clone())
+            .filter(|t| landing_core::naming::title_fits_content(t, &stems)),
         content_title: extracted.and_then(|x| landing_core::naming::title_from_text(&x.text)),
         keywords: content.iter().take(3).map(|k| k.word.clone()).collect(),
     }

@@ -47,6 +47,8 @@ const KEYWORDS: &[&str] = &[
     "attestation de securite sociale", "attestation de droits", "ordonnance", "compte rendu medical",
     "dossier medical", "resultats d'analyses", "analyses de sang", "acte de naissance", "livret de famille",
     "casier judiciaire", "contrat de travail", "mot de passe", "password", "identifiants", "credentials",
+    "copie integrale", "naissance", "extrait d'acte", "domiciliation bancaire", "coordonnees bancaires",
+    "bank details", "photo d'identite", "photo identite", "photoid", "photo id",
 ];
 
 /// Titres de documents sensibles cherchés dans le début du texte (une photo de carte
@@ -57,6 +59,7 @@ const CONTENT_TITLES: &[&str] = &[
     "permis de conduire", "bulletin de salaire", "bulletin de paie", "fiche de paie",
     "releve d'identite bancaire", "avis d'impot sur le revenu", "avis d'imposition",
     "attestation de droits a l'assurance maladie", "attestation de securite sociale",
+    "copie integrale d'acte de naissance", "extrait d'acte de naissance", "acte de naissance",
 ];
 
 /// Début de texte examiné pour les titres sensibles.
@@ -93,9 +96,11 @@ pub fn keyword_in_name(file_name: &str) -> Option<String> {
         .map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' })
         .collect();
     let padded = format!(" {} ", norm.split_whitespace().collect::<Vec<_>>().join(" "));
+    // Aussi mots collés en camelCase ou à des chiffres (« photoidVF », « RIB2026 »).
+    let split = format!(" {} ", crate::text::split_words(file_name).iter().map(|w| fold(w)).collect::<Vec<_>>().join(" "));
     KEYWORDS
         .iter()
-        .find(|k| padded.contains(&format!(" {k} ")))
+        .find(|k| padded.contains(&format!(" {k} ")) || split.contains(&format!(" {k} ")))
         .map(|k| k.to_string())
 }
 
@@ -251,6 +256,10 @@ mod tests {
         assert_eq!(keyword_in_name("Bulletin_de_salaire_2026-09.pdf").as_deref(), Some("bulletin de salaire"));
         assert_eq!(keyword_in_name("Carte d’identité recto.jpg").as_deref(), Some("carte d'identite"));
         assert_eq!(keyword_in_name("Ribambelle.pdf"), None);
+        assert!(keyword_in_name("COPIE_INTEGRALE_NAISSANCE_5916699.pdf").is_some());
+        assert!(keyword_in_name("22an0103_annexe_11_-_domiciliation_bancaire (2).pdf").is_some());
+        assert!(keyword_in_name("photoidVF (1) (1).jpg").is_some());
+        assert!(keyword_in_name("RIB2026.pdf").is_some());
         assert_eq!(keyword_in_name("TD3 microéconomie.pdf"), None);
     }
 
