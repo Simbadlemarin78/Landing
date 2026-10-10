@@ -3,3 +3,4 @@
 /.dev
 /src-tauri/gen
 *.log
+/.git-backup

@@ -18,3 +18,11 @@ npx tauri dev
 ```
 
 Voir [docs/PRODUCT.md](docs/PRODUCT.md) pour la spécification et [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le fonctionnement interne.
+
+## Historique du code
+
+L'historique git est sauvegardé dans `.git-backup/landing.bundle` (mis à jour à chaque étape). Pour le récupérer dans un vrai dépôt :
+
+```powershell
+git clone .git-backup\landing.bundle landing-git
+```
