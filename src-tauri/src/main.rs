@@ -14,6 +14,7 @@ mod content;
 mod deep;
 mod explain;
 mod log;
+mod manage;
 mod platform;
 mod state;
 mod store;
@@ -21,7 +22,7 @@ mod tray;
 mod watcher;
 mod windows;
 
-use std::sync::OnceLock;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use tauri::{Manager, RunEvent};
@@ -29,18 +30,34 @@ use tauri::{Manager, RunEvent};
 use state::{AppCore, Core, KnownPaths};
 use store::{History, Settings};
 
-static LANG: OnceLock<String> = OnceLock::new();
+static LANG: RwLock<String> = RwLock::new(String::new());
 
 /// Langue de l'interface : `fr` ou `en`.
 pub fn lang() -> String {
-    LANG.get_or_init(|| if platform::system_language() == "fr" { "fr".into() } else { "en".into() }).clone()
+    let l = LANG.read().unwrap();
+    if l.is_empty() {
+        drop(l);
+        set_lang("auto");
+        return LANG.read().unwrap().clone();
+    }
+    l.clone()
+}
+
+/// Applique le réglage de langue : `auto` (celle de Windows), `fr` ou `en`.
+pub fn set_lang(pref: &str) {
+    let l = match pref {
+        "fr" | "en" => pref.to_string(),
+        _ if platform::system_language() == "fr" => "fr".to_string(),
+        _ => "en".to_string(),
+    };
+    *LANG.write().unwrap() = l;
 }
 
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // Relancer l'app ouvre l'historique plutôt qu'une seconde instance.
-            windows::open_history(app, tray::texts(&lang()).history_title);
+            windows::open_main(app, "history");
         }))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_dialog::init())
@@ -49,9 +66,10 @@ fn main() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             log::init(data_dir.join("landing.log"));
-            crate::info!("démarrage de Landing {} ({})", env!("CARGO_PKG_VERSION"), lang());
 
             let settings = Settings::load(&data_dir.join("settings.json"));
+            set_lang(&settings.language);
+            crate::info!("démarrage de Landing {} ({})", env!("CARGO_PKG_VERSION"), lang());
             let history = History::load(&data_dir.join("history.jsonl"));
             let paths = KnownPaths::detect(data_dir.clone(), &settings.extra_roots);
             crate::info!("téléchargements : {}", paths.downloads.display());
@@ -109,6 +127,16 @@ fn main() {
             commands::undo_entry,
             commands::reveal_path,
             commands::open_path,
+            manage::get_stats,
+            manage::get_rules,
+            manage::accept_rule,
+            manage::decline_rule,
+            manage::set_rule_enabled,
+            manage::delete_rule,
+            manage::get_settings,
+            manage::update_settings,
+            manage::add_root,
+            manage::remove_root,
         ])
         .build(tauri::generate_context!())
         .expect("impossible de démarrer Landing");

@@ -41,7 +41,7 @@ let queue = [
     sensitive: null, duplicateOf: null, status: "ready", message: null, contentStatus: "done",
   },
 ];
-if (scenario === "single") queue = queue.slice(0, 1);
+if (scenario === "single" || scenario === "rule1") queue = queue.slice(0, 1);
 if (scenario === "installer") queue = queue.slice(2);
 if (scenario === "dup") queue = [{ ...queue[0], duplicateOf: `${docs}${sep}Factures${sep}EDF${sep}Facture EDF octobre.pdf`, sensitive: "keyword" }];
 
@@ -52,6 +52,29 @@ const history = [
   { id: "h4", ts: Date.now() - 86_400_000 - 9000, action: "move", originalName: "TD2 micro.pdf", finalName: "TD2 micro.pdf", from: "", to: `${docs}${sep}HEC${sep}Cours${sep}Microéconomie${sep}TD2 micro.pdf`, folderTrail: "Documents › HEC › Cours › Microéconomie", host: "moodle.hec.fr", size: 1, undone: true, canUndo: false, exists: true },
 ];
 
+function zeroStats() {
+  return { filed: 0, first: 0, otherSuggestion: 0, newFolder: 0, browsed: 0, firstName: 0, automatic: 0, trashed: 0, undone: 0 };
+}
+
+let rules = [
+  { id: "r1", kind: "source", label: "particulier.edf.fr", ext: null, folder: `${docs}${sep}Factures${sep}EDF`, folderLabel: "EDF", trail: "Documents › Factures", enabled: true, applied: 4, lastApplied: Date.now() - 86_400_000, created: Date.now() - 20 * 86_400_000, missing: false },
+  { id: "r2", kind: "word", label: "Eurobot", ext: "pdf", folder: "C:\\Users\\Jean\\Desktop\\Projet\\Coupe de france Robotique 2027", folderLabel: "Coupe de france Robotique 2027", trail: "Bureau › Projet", enabled: true, applied: 0, lastApplied: null, created: Date.now() - 3 * 86_400_000, missing: false },
+  { id: "r3", kind: "page", label: "moodle.hec.fr", ext: null, folder: `${docs}${sep}HEC${sep}Cours${sep}Finance`, folderLabel: "Finance", trail: "Documents › HEC › Cours", enabled: false, applied: 7, lastApplied: Date.now() - 9 * 86_400_000, created: Date.now() - 40 * 86_400_000, missing: false },
+];
+
+const settings = {
+  paused: false, autostart: true, timeoutSecs: 30, readFolderContents: true, ocr: true, language: "auto", lang,
+  downloads: "C:\\Users\\Jean\\Downloads",
+  roots: [
+    { path: docs, label: "Documents", role: "documents", custom: false },
+    { path: "C:\\Users\\Jean\\Desktop", label: "Desktop", role: "desktop", custom: false },
+    { path: "C:\\Users\\Jean\\Pictures", label: "Pictures", role: "pictures", custom: false },
+    { path: "C:\\Users\\Jean\\OneDrive", label: "OneDrive", role: "cloud", custom: false },
+    { path: "D:\\Projets", label: "Projets", role: "custom", custom: true },
+  ],
+  foldersIndexed: 312, foldersDescribed: 66, version: "0.2.0",
+};
+
 /** @type {Map<string, Function[]>} */
 const listeners = new Map();
 
@@ -59,7 +82,10 @@ export async function listen(event, handler) {
   const arr = listeners.get(event) ?? [];
   arr.push(handler);
   listeners.set(event, arr);
-  if (event === "queue-changed" && scenario !== "welcome" && scenario !== "empty") {
+  if (event === "auto-filed" && scenario === "auto") {
+    setTimeout(() => handler({ payload: { entryId: "h7", name: "Facture EDF octobre 2026.pdf", folderLabel: "EDF", trail: "Documents › Factures", ruleId: "r1", ruleLabel: "particulier.edf.fr", ruleKind: "source" } }), 50);
+  }
+  if (event === "queue-changed" && scenario !== "welcome" && scenario !== "empty" && scenario !== "auto") {
     setTimeout(() => handler({ payload: { reason: "arrival", count: queue.length } }), 50);
   }
   return () => {};
@@ -82,10 +108,39 @@ export async function invoke(cmd, args) {
       document.body.dataset.hidden = "1";
       return null;
     case "commit_item":
-    case "extract_item":
+    case "extract_item": {
       queue = queue.filter((i) => i.id !== args.id);
       setTimeout(() => emit("queue-changed", { reason: "update", count: queue.length }), 0);
-      return { status: "done", path: `${args.folder}${sep}${args.name}`, entryId: "h9" };
+      const rule = scenario.startsWith("rule")
+        ? { key: "src:host:particulier.edf.fr", kind: "source", label: "particulier.edf.fr", ext: null, folder: `${docs}${sep}Factures${sep}EDF`, folderLabel: "EDF", count: 3 }
+        : null;
+      return { status: "done", path: `${args.folder}${sep}${args.name}`, entryId: "h9", rule };
+    }
+    case "get_stats":
+      return scenario === "empty"
+        ? { days: 30, recent: zeroStats(), allTime: zeroStats() }
+        : { days: 30, recent: { filed: 42, first: 32, otherSuggestion: 5, newFolder: 3, browsed: 2, firstName: 30, automatic: 6, trashed: 4, undone: 1 }, allTime: zeroStats() };
+    case "get_rules":
+      return scenario === "empty" ? [] : rules;
+    case "set_rule_enabled":
+      rules.forEach((r) => r.id === args.id && (r.enabled = args.enabled));
+      return null;
+    case "delete_rule":
+      rules = rules.filter((r) => r.id !== args.id);
+      return null;
+    case "get_settings":
+      return settings;
+    case "update_settings":
+      Object.assign(settings, args.patch, args.patch.timeoutSecs ? { timeoutSecs: args.patch.timeoutSecs } : {});
+      if ("paused" in args.patch) settings.paused = args.patch.paused;
+      return settings;
+    case "add_root":
+      throw "Ce dossier fait déjà partie de « Documents ».";
+    case "remove_root":
+      settings.roots = settings.roots.filter((r) => r.path !== args.path);
+      return settings;
+    case "undo_entry":
+      return { rulePaused: scenario === "auto" ? "particulier.edf.fr" : null };
     case "defer_items":
       queue.forEach((i) => args.ids.includes(i.id) && (i.deferred = true));
       return null;

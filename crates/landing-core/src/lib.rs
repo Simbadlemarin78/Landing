@@ -10,7 +10,8 @@
 //! - [`naming`] : nettoyage et propositions de noms sans IA ;
 //! - [`sensitive`] : détection locale des fichiers sensibles (IBAN, n° de sécu, carte bancaire, mots-clés) ;
 //! - [`scan`] : indexation des dossiers de l'utilisateur ;
-//! - [`engine`] : moteur de suggestion de dossiers (historique + ressemblance + règles) ;
+//! - [`engine`] : moteur de suggestion de dossiers (historique, source, contenu, ressemblance) ;
+//! - [`rules`] : règles automatiques proposées après 3 rangements identiques ;
 //! - [`fsops`] : déplacement sans jamais écraser, repli inter-disques, comparaison de fichiers.
 //!
 //! Le crate applicatif (`src-tauri`) ne fait que brancher ces briques sur le système
@@ -23,6 +24,7 @@ pub mod fsops;
 pub mod inflate;
 pub mod kind;
 pub mod naming;
+pub mod rules;
 pub mod scan;
 pub mod sensitive;
 pub mod text;

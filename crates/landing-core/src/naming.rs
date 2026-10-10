@@ -400,6 +400,11 @@ const GENERIC_WORDS: &[&str] = &[
     "data", "output", "result", "resultat", "report", "temp", "test", "blob", "default", "index",
 ];
 
+/// Mot qui, seul, ne dit rien du contenu (`document`, `scan`, `export`…).
+pub fn is_generic_word(token: &str) -> bool {
+    GENERIC_WORDS.contains(&token)
+}
+
 /// Vrai si le nom ne contient aucun mot porteur de sens (`document.pdf`, `scan_0042`, `1696943023.pdf`).
 pub fn is_generic_stem(stem: &str) -> bool {
     let toks = tokens(stem);

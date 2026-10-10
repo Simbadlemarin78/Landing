@@ -9,9 +9,29 @@
   </head>
   <body class="history">
     <header class="history-head">
-      <h1 id="title">Où sont partis tes fichiers</h1>
-      <input id="search" class="search" type="search" spellcheck="false" autocomplete="off" />
+      <nav class="tabs" role="tablist" aria-label="Landing">
+        <button class="tab" role="tab" id="tab-history" data-tab="history" aria-controls="panel-history"></button>
+        <button class="tab" role="tab" id="tab-rules" data-tab="rules" aria-controls="panel-rules"></button>
+        <button class="tab" role="tab" id="tab-settings" data-tab="settings" aria-controls="panel-settings"></button>
+      </nav>
+      <div class="head-row" id="history-tools">
+        <h1 id="title"></h1>
+        <input id="search" class="search" type="search" spellcheck="false" autocomplete="off" />
+      </div>
+      <div class="head-row" id="rules-tools" hidden>
+        <h1 id="rules-title"></h1>
+      </div>
+      <div class="head-row" id="settings-tools" hidden>
+        <h1 id="settings-title"></h1>
+      </div>
     </header>
-    <main id="list" class="history-body" aria-live="polite"></main>
+    <main class="history-body">
+      <section id="panel-history" role="tabpanel" aria-labelledby="tab-history">
+        <div id="stats"></div>
+        <div id="list" aria-live="polite"></div>
+      </section>
+      <section id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" hidden></section>
+      <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden></section>
+    </main>
   </body>
 </html>

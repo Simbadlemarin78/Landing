@@ -16,16 +16,17 @@ use tauri::{AppHandle, Emitter};
 
 use landing_core::engine::{self, ContentIndex, FileSignals, Learned, Reason};
 use landing_core::extract::Extracted;
-use landing_core::text::{keywords, Keyword};
-use landing_core::zone;
 use landing_core::fsops;
 use landing_core::kind::FileKind;
-use landing_core::naming::{propose_names, split_name, NameContext};
+use landing_core::naming::{propose_names, sanitize_component, split_name, NameContext};
+use landing_core::rules::{self, Observation, Trigger};
 use landing_core::scan::{self, FolderIndex, Root, RootRole, ScanOptions};
 use landing_core::sensitive;
+use landing_core::text::{keywords, stems, Keyword};
+use landing_core::zone;
 
 use crate::platform;
-use crate::store::{History, Settings};
+use crate::store::{Action, History, HistoryEntry, RuleRecord, RulesFile, Settings, CHOICE_RULE};
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -145,6 +146,34 @@ pub struct PendingItem {
 /// fenêtre s'affiche et les propositions se mettent à jour quand la lecture finit.
 const CONTENT_BUDGET: Duration = Duration::from_millis(350);
 
+/// Règle proposée après un rangement, en attente de la réponse de l'utilisateur.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleProposalView {
+    pub key: String,
+    /// `page`, `source` ou `word`.
+    pub kind: String,
+    /// Le site, ou le mot tel qu'écrit dans le nom du fichier.
+    pub label: String,
+    pub ext: Option<String>,
+    pub folder: String,
+    pub folder_label: String,
+    pub count: usize,
+}
+
+/// Fichier rangé par une règle automatique (notification avec « Annuler »).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoFiled {
+    pub entry_id: String,
+    pub name: String,
+    pub folder_label: String,
+    pub trail: String,
+    pub rule_id: String,
+    pub rule_label: String,
+    pub rule_kind: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueChanged {
@@ -172,6 +201,10 @@ pub struct AppCore {
     self_written: Mutex<HashMap<String, Instant>>,
     /// Fichiers laissés volontairement dans Téléchargements : à ne pas reproposer.
     pub dismissed: Mutex<HashSet<String>>,
+    /// Règles automatiques acceptées et propositions refusées.
+    pub rules: Mutex<RulesFile>,
+    /// Règles proposées, en attente d'une réponse (clé du déclencheur → proposition).
+    pub proposals: Mutex<HashMap<String, RuleProposalView>>,
     next_id: AtomicU64,
 }
 
@@ -184,6 +217,7 @@ fn key(p: &Path) -> String {
 impl AppCore {
     pub fn new(app: AppHandle, paths: KnownPaths, settings: Settings, history: History) -> Core {
         let learned = Learned::from_events(&history.learn_events());
+        let rules = RulesFile::load(&paths.data_dir.join("rules.json"));
         Arc::new(AppCore {
             app,
             paths: RwLock::new(paths),
@@ -196,12 +230,18 @@ impl AppCore {
             content_index: RwLock::new(ContentIndex::default()),
             self_written: Mutex::new(HashMap::new()),
             dismissed: Mutex::new(HashSet::new()),
+            rules: Mutex::new(rules),
+            proposals: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         })
     }
 
     pub fn settings_path(&self) -> PathBuf {
         self.paths.read().unwrap().data_dir.join("settings.json")
+    }
+
+    pub fn rules_path(&self) -> PathBuf {
+        self.paths.read().unwrap().data_dir.join("rules.json")
     }
 
     pub fn queue_path(&self) -> PathBuf {
@@ -232,6 +272,16 @@ impl AppCore {
         );
         *self.index.write().unwrap() = idx;
         self.index_ready.store(true, Ordering::SeqCst);
+    }
+
+    /// Relit les racines (après un changement dans les réglages) et réindexe.
+    pub fn reload_roots(self: &Arc<Self>) {
+        let extra = self.settings.lock().unwrap().extra_roots.clone();
+        let data_dir = self.paths.read().unwrap().data_dir.clone();
+        let fresh = KnownPaths::detect(data_dir, &extra);
+        *self.paths.write().unwrap() = fresh;
+        let core = self.clone();
+        std::thread::spawn(move || core.rebuild_index());
     }
 
     pub fn rebuild_learned(&self) {
@@ -269,7 +319,22 @@ impl AppCore {
     /// mises à jour dès qu'elle se termine.
     pub fn analyze_and_enqueue(self: &Arc<Self>, path: &Path, reason: &str, deferred: bool) {
         let t = Instant::now();
-        let Some((mut item, pending)) = self.analyze(path) else { return };
+        let Some((mut item, mut pending)) = self.analyze(path) else { return };
+        // Règle automatique acceptée par l'utilisateur : seulement pour un nouveau
+        // téléchargement. On prend le temps de lire le contenu (meilleur nom), il n'y a
+        // pas de fenêtre à afficher vite.
+        if reason == "arrival" && !deferred {
+            if let Some(rule) = self.rule_for(&item) {
+                if let Some(rx) = pending.take() {
+                    let extracted = rx.recv_timeout(Duration::from_secs(4)).ok().flatten();
+                    item.content_status = if extracted.is_some() { "done" } else { "none" }.to_string();
+                    self.fill(&mut item, extracted.as_ref());
+                }
+                if self.auto_file(&item, &rule) {
+                    return;
+                }
+            }
+        }
         item.deferred = deferred;
         let id = item.id.clone();
         crate::info!(
@@ -495,6 +560,172 @@ impl AppCore {
             f(i);
         }
     }
+
+    // -----------------------------------------------------------------------
+    // Rangement réussi
+    // -----------------------------------------------------------------------
+
+    /// Enregistre un rangement réussi : historique, apprentissage, index, interface.
+    /// Renvoie l'identifiant de l'entrée d'historique (pour « Annuler »).
+    pub fn record_success(
+        self: &Arc<Self>,
+        item: &PendingItem,
+        final_path: &Path,
+        action: Action,
+        choice: i32,
+        name: &str,
+        rule: Option<String>,
+    ) -> String {
+        self.remove_item(&item.id);
+        let entry_id = format!("h{}-{}", now_ms(), &item.id);
+        let entry = HistoryEntry {
+            id: entry_id.clone(),
+            ts: now_ms(),
+            action,
+            from: item.path.clone(),
+            to: Some(final_path.to_string_lossy().into_owned()),
+            host: item.host.clone(),
+            size: item.size,
+            choice,
+            first_name: item.names.first().map(|n| n == name).unwrap_or(false),
+            undone_at: None,
+            sources: item.sources.clone(),
+            keywords: item.keywords.iter().map(|(s, _)| s.clone()).collect(),
+            rule,
+        };
+        let event = entry.learn_event();
+        // Le contenu de ce fichier enrichit la description du dossier choisi.
+        if let Some(folder) = final_path.parent() {
+            self.content_index.write().unwrap().blend(folder, &item.keywords, 0.25);
+        }
+        self.history.lock().unwrap().add(entry);
+        if let Some(ev) = event {
+            self.learned.write().unwrap().add(&ev);
+        }
+        if let (Some(folder), Some(fname)) = (final_path.parent(), final_path.file_name()) {
+            self.index.write().unwrap().record_file(folder, &fname.to_string_lossy(), item.size, now_ms() / 1000);
+        }
+        crate::info!("rangé : {} → {}", item.file_name, final_path.display());
+        self.queue_changed("update");
+        let _ = self.app.emit("history-changed", ());
+        entry_id
+    }
+
+    // -----------------------------------------------------------------------
+    // Règles automatiques
+    // -----------------------------------------------------------------------
+
+    fn observation_of(item: &PendingItem, folder: PathBuf) -> Observation {
+        Observation { folder, sources: item.sources.clone(), name_stems: stems(&item.stem), ext: item.ext.to_lowercase() }
+    }
+
+    /// Règle active qui s'applique à ce fichier (jamais pour un installeur, une
+    /// archive ou un fichier déjà présent ailleurs : ceux-là passent par la fenêtre).
+    fn rule_for(&self, item: &PendingItem) -> Option<RuleRecord> {
+        if matches!(item.kind.as_str(), "installer" | "archive") {
+            return None;
+        }
+        let obs = Self::observation_of(item, PathBuf::new());
+        let record = {
+            let file = self.rules.lock().unwrap();
+            let active = file.active();
+            let hit = rules::matching(&active, &obs)?;
+            file.rules.iter().find(|r| r.id == hit.id)?.clone()
+        };
+        if !Path::new(&record.folder).is_dir() {
+            crate::warn!("règle {} : le dossier n'existe plus ({})", record.label, record.folder);
+            return None;
+        }
+        if self.find_duplicate(Path::new(&item.path), item.size).is_some() {
+            return None;
+        }
+        Some(record)
+    }
+
+    /// Range le fichier selon la règle et prévient l'utilisateur. Faux si le
+    /// déplacement échoue (fichier encore ouvert…) : il passe alors par la fenêtre.
+    fn auto_file(self: &Arc<Self>, item: &PendingItem, rule: &RuleRecord) -> bool {
+        let wanted = item.names.first().map(|n| sanitize_component(n)).unwrap_or_default();
+        let name = if wanted.is_empty() { sanitize_component(&item.stem) } else { wanted };
+        if name.is_empty() {
+            return false;
+        }
+        let folder = PathBuf::from(&rule.folder);
+        match fsops::move_no_clobber(Path::new(&item.path), &folder, &name, &item.ext) {
+            Ok(final_path) => {
+                crate::info!("règle « {} » appliquée", rule.label);
+                let entry_id = self.record_success(item, &final_path, Action::Move, CHOICE_RULE, &name, Some(rule.id.clone()));
+                {
+                    let mut file = self.rules.lock().unwrap();
+                    if let Some(r) = file.rules.iter_mut().find(|r| r.id == rule.id) {
+                        r.applied += 1;
+                        r.last_applied = Some(now_ms());
+                    }
+                    file.save(&self.rules_path());
+                }
+                let trail = trail_of(&self.index.read().unwrap(), &folder, false);
+                let info = AutoFiled {
+                    entry_id,
+                    name: final_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    folder_label: folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    trail,
+                    rule_id: rule.id.clone(),
+                    rule_label: rule.label.clone(),
+                    rule_kind: rule_kind(&rule.trigger).to_string(),
+                };
+                let _ = self.app.emit("auto-filed", info);
+                let _ = self.app.emit("rules-changed", ());
+                true
+            }
+            Err(e) => {
+                crate::info!("règle « {} » non appliquée à {} : {e}", rule.label, item.file_name);
+                false
+            }
+        }
+    }
+
+    /// Après un rangement à la main : faut-il proposer une règle ?
+    pub fn rule_proposal_after(&self, item: &PendingItem, final_path: &Path) -> Option<RuleProposalView> {
+        let folder = final_path.parent()?.to_path_buf();
+        let latest = Self::observation_of(item, folder.clone());
+        let history = self.history.lock().unwrap().rule_observations();
+        let known = self.rules.lock().unwrap().known_keys();
+        let p = rules::propose(&history, &latest, &known)?;
+        let key = p.trigger.key();
+        let (label, ext) = match &p.trigger {
+            Trigger::Source(k) => (source_label(k), None),
+            Trigger::NameWord { stem, ext } => (original_words(&item.stem).get(stem).cloned().unwrap_or_else(|| stem.clone()), Some(ext.clone())),
+        };
+        let view = RuleProposalView {
+            kind: rule_kind(&key).to_string(),
+            key: key.clone(),
+            label,
+            ext,
+            folder: folder.to_string_lossy().into_owned(),
+            folder_label: folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            count: p.count,
+        };
+        crate::info!("règle proposée : {} → {}", key, folder.display());
+        self.proposals.lock().unwrap().insert(key, view.clone());
+        Some(view)
+    }
+}
+
+/// `page`, `source` ou `word`, d'après la clé du déclencheur.
+pub fn rule_kind(key: &str) -> &'static str {
+    if key.starts_with("src:page:") {
+        "page"
+    } else if key.starts_with("src:") {
+        "source"
+    } else {
+        "word"
+    }
+}
+
+/// Site lisible d'une clé de source : `host:particulier.edf.fr` → `particulier.edf.fr`.
+pub fn source_label(key: &str) -> String {
+    let value = key.split_once(':').map(|(_, v)| v).unwrap_or(key);
+    value.split('/').next().unwrap_or(value).trim_start_matches("www.").to_string()
 }
 
 /// Chemin lisible d'un dossier : `Documents › HEC › Cours` (parents seulement si `include_self` est faux).
@@ -599,7 +830,7 @@ impl AppCore {
 
 /// Racine de mot → mot tel qu'écrit dans le nom du fichier (pour expliquer une
 /// suggestion avec les mots de l'utilisateur, pas avec des racines tronquées).
-fn original_words(stem: &str) -> HashMap<String, String> {
+pub fn original_words(stem: &str) -> HashMap<String, String> {
     use landing_core::text::{fold, split_words, stem as stem_of};
     let mut m = HashMap::new();
     for w in split_words(stem) {

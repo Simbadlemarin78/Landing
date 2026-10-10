@@ -11,7 +11,7 @@ use tauri_plugin_dialog::DialogExt;
 use landing_core::fsops::{self, is_locked, move_no_clobber, valid_folder_name};
 use landing_core::naming::{sanitize_component, split_name};
 
-use crate::state::{now_ms, AppCore, Core, ItemStatus, PendingItem};
+use crate::state::{now_ms, AppCore, Core, ItemStatus, PendingItem, RuleProposalView};
 use crate::store::{Action, HistoryEntry, UNDO_WINDOW_MS};
 use crate::windows;
 
@@ -82,8 +82,8 @@ pub fn open_queue(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn open_history(app: AppHandle) {
-    windows::open_history(&app, crate::tray::texts(&crate::lang()).history_title);
+pub fn open_history(app: AppHandle, tab: Option<String>) {
+    windows::open_main(&app, tab.as_deref().unwrap_or("history"));
 }
 
 #[tauri::command]
@@ -136,6 +136,8 @@ pub struct CommitResult {
     pub path: Option<String>,
     /// Entrée d'historique, pour proposer « Annuler » juste après.
     pub entry_id: Option<String>,
+    /// Règle automatique à proposer (3e rangement identique).
+    pub rule: Option<RuleProposalView>,
 }
 
 fn target_folder(folder: &str, create: bool) -> CmdResult<PathBuf> {
@@ -155,42 +157,6 @@ fn target_folder(folder: &str, create: bool) -> CmdResult<PathBuf> {
     Ok(p)
 }
 
-/// Enregistre un rangement réussi : historique, apprentissage, index, interface.
-fn record_success(core: &Arc<AppCore>, item: &PendingItem, final_path: &Path, action: Action, choice: i32, name: &str) -> String {
-    core.remove_item(&item.id);
-    let entry_id = format!("h{}-{}", now_ms(), &item.id);
-    let entry = HistoryEntry {
-        id: entry_id.clone(),
-        ts: now_ms(),
-        action,
-        from: item.path.clone(),
-        to: Some(final_path.to_string_lossy().into_owned()),
-        host: item.host.clone(),
-        size: item.size,
-        choice,
-        first_name: item.names.first().map(|n| n == name).unwrap_or(false),
-        undone_at: None,
-        sources: item.sources.clone(),
-        keywords: item.keywords.iter().map(|(s, _)| s.clone()).collect(),
-    };
-    let event = entry.learn_event();
-    // Le contenu de ce fichier enrichit la description du dossier choisi.
-    if let Some(folder) = final_path.parent() {
-        core.content_index.write().unwrap().blend(folder, &item.keywords, 0.25);
-    }
-    core.history.lock().unwrap().add(entry);
-    if let Some(ev) = event {
-        core.learned.write().unwrap().add(&ev);
-    }
-    if let (Some(folder), Some(fname)) = (final_path.parent(), final_path.file_name()) {
-        core.index.write().unwrap().record_file(folder, &fname.to_string_lossy(), item.size, now_ms() / 1000);
-    }
-    crate::info!("rangé : {} → {}", item.file_name, final_path.display());
-    core.queue_changed("update");
-    let _ = core.app.emit("history-changed", ());
-    entry_id
-}
-
 /// Déplace avec nouvel essai automatique tant que le fichier est verrouillé (ouvert
 /// dans une autre application), jusqu'à 2 minutes.
 fn spawn_retry(core: Arc<AppCore>, item: PendingItem, folder: PathBuf, stem: String, choice: i32, open_after: bool) {
@@ -202,7 +168,7 @@ fn spawn_retry(core: Arc<AppCore>, item: PendingItem, folder: PathBuf, stem: Str
             }
             match move_no_clobber(Path::new(&item.path), &folder, &stem, &item.ext) {
                 Ok(final_path) => {
-                    let _ = record_success(&core, &item, &final_path, Action::Move, choice, &stem);
+                    let _ = core.record_success(&item, &final_path, Action::Move, choice, &stem, None);
                     if open_after {
                         let _ = crate::platform::open_path(&final_path);
                     }
@@ -253,18 +219,19 @@ pub async fn commit_item(
         .map_err(|e| e.to_string())?;
     match res {
         Ok(final_path) => {
-            let entry_id = record_success(&core, &item, &final_path, Action::Move, choice, &stem);
+            let entry_id = core.record_success(&item, &final_path, Action::Move, choice, &stem, None);
             if open_after {
                 crate::platform::open_path(&final_path)?;
             }
-            Ok(CommitResult { status: "done".into(), path: Some(final_path.to_string_lossy().into_owned()), entry_id: Some(entry_id) })
+            let rule = core.rule_proposal_after(&item, &final_path);
+            Ok(CommitResult { status: "done".into(), path: Some(final_path.to_string_lossy().into_owned()), entry_id: Some(entry_id), rule })
         }
         Err(e) if is_locked(&e) => {
             crate::info!("verrouillé ({:?}), nouvel essai automatique : {} → {}", e.raw_os_error(), item.file_name, folder.display());
             core.update_item(&id, |i| i.status = ItemStatus::Waiting);
             core.queue_changed("update");
             spawn_retry(core.clone(), item, folder, stem, choice, open_after);
-            Ok(CommitResult { status: "waiting".into(), path: None, entry_id: None })
+            Ok(CommitResult { status: "waiting".into(), path: None, entry_id: None, rule: None })
         }
         Err(e) => {
             crate::warn!("échec du rangement de {} : {e} ({:?})", item.file_name, e.raw_os_error());
@@ -293,8 +260,8 @@ pub async fn extract_item(core: State<'_, Core>, id: String, folder: String, nam
     if let Err(e) = trash::delete(&archive) {
         crate::warn!("archive extraite mais pas mise à la corbeille : {e}");
     }
-    let entry_id = record_success(&core, &item, &dest, Action::Extract, choice, &stem);
-    Ok(CommitResult { status: "done".into(), path: Some(dest.to_string_lossy().into_owned()), entry_id: Some(entry_id) })
+    let entry_id = core.record_success(&item, &dest, Action::Extract, choice, &stem, None);
+    Ok(CommitResult { status: "done".into(), path: Some(dest.to_string_lossy().into_owned()), entry_id: Some(entry_id), rule: None })
 }
 
 /// Envoie le fichier à la corbeille (jamais de suppression définitive).
@@ -330,6 +297,7 @@ pub async fn trash_item(core: State<'_, Core>, id: String) -> CmdResult<()> {
         undone_at: None,
         sources: item.sources.clone(),
         keywords: Vec::new(),
+        rule: None,
     });
     crate::info!("corbeille : {}", item.file_name);
     core.queue_changed("update");
@@ -387,6 +355,8 @@ pub struct HistoryView {
     pub undone: bool,
     pub can_undo: bool,
     pub exists: bool,
+    /// Rangé par une règle automatique.
+    pub auto: bool,
 }
 
 #[tauri::command]
@@ -422,15 +392,24 @@ pub fn get_history(core: State<'_, Core>, query: Option<String>, limit: Option<u
                 host: e.host.clone(),
                 size: e.size,
                 exists,
+                auto: e.rule.is_some(),
             }
         })
         .collect()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoResult {
+    /// Règle mise en pause parce que l'utilisateur a annulé ce qu'elle avait fait.
+    pub rule_paused: Option<String>,
+}
+
 /// Remet un fichier rangé dans Téléchargements, sous son nom d'origine, et le
-/// replace dans la file « à ranger ».
+/// replace dans la file « à ranger ». Si une règle automatique l'avait rangé, la
+/// règle est mise en pause : l'utilisateur n'était pas d'accord.
 #[tauri::command]
-pub async fn undo_entry(core: State<'_, Core>, id: String) -> CmdResult<()> {
+pub async fn undo_entry(core: State<'_, Core>, id: String) -> CmdResult<UndoResult> {
     let core: Arc<AppCore> = core.inner().clone();
     let entry = core.history.lock().unwrap().get(&id).cloned().ok_or_else(|| "entrée introuvable".to_string())?;
     if entry.action != Action::Move || entry.undone_at.is_some() {
@@ -458,10 +437,23 @@ pub async fn undo_entry(core: State<'_, Core>, id: String) -> CmdResult<()> {
     crate::info!("annulé : {} → {}", current.display(), back.display());
     let _ = core.app.emit("history-changed", ());
 
+    let mut rule_paused = None;
+    if let Some(rule_id) = entry.rule.as_deref() {
+        let mut file = core.rules.lock().unwrap();
+        if let Some(r) = file.rules.iter_mut().find(|r| r.id == rule_id && r.enabled) {
+            r.enabled = false;
+            rule_paused = Some(r.label.clone());
+            crate::info!("règle « {} » mise en pause après une annulation", r.label);
+        }
+        file.save(&core.rules_path());
+        drop(file);
+        let _ = core.app.emit("rules-changed", ());
+    }
+
     // Le fichier revient dans la file, mis de côté (pas de fenêtre surprise).
     let core2 = core.clone();
     std::thread::spawn(move || core2.analyze_and_enqueue(&back, "update", true));
-    Ok(())
+    Ok(UndoResult { rule_paused })
 }
 
 /// N'ouvre que des chemins connus de l'historique ou de la file (défense en profondeur).

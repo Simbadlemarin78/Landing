@@ -55,7 +55,8 @@ const CARRIER_HOSTS: &[&str] = &[
 ];
 const CARRIER_DOMAINS: &[&str] = &["google.com", "yahoo.com", "live.com", "office.com", "office365.com", "googleusercontent.com", "whatsapp.com", "discordapp.com", "dropboxusercontent.com"];
 
-fn is_carrier(key: &str) -> bool {
+/// Vrai pour une messagerie, un transfert ou un stockage en ligne (clé de source ou hôte).
+pub fn is_carrier(key: &str) -> bool {
     let value = key.split_once(':').map(|(_, v)| v).unwrap_or(key);
     let host = value.split('/').next().unwrap_or(value);
     if key.starts_with("domain:") {

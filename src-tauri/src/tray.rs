@@ -3,7 +3,7 @@
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::state::Core;
@@ -18,6 +18,7 @@ pub struct Texts {
     pub pending_some: &'static str,
     pub pending_none: &'static str,
     pub history: &'static str,
+    pub settings: &'static str,
     pub pause: &'static str,
     pub resume: &'static str,
     pub autostart: &'static str,
@@ -25,7 +26,6 @@ pub struct Texts {
     pub tip_idle: &'static str,
     pub tip_pending: &'static str,
     pub tip_paused: &'static str,
-    pub history_title: &'static str,
 }
 
 pub fn texts(lang: &str) -> Texts {
@@ -34,6 +34,7 @@ pub fn texts(lang: &str) -> Texts {
             pending_some: "Ranger les fichiers en attente ({n})",
             pending_none: "Aucun fichier en attente",
             history: "Où sont partis mes fichiers",
+            settings: "Règles et réglages",
             pause: "Mettre en pause",
             resume: "Reprendre",
             autostart: "Lancer au démarrage de Windows",
@@ -41,13 +42,13 @@ pub fn texts(lang: &str) -> Texts {
             tip_idle: "Landing surveille tes téléchargements",
             tip_pending: "Landing : {n} fichier(s) à ranger",
             tip_paused: "Landing est en pause",
-            history_title: "Landing : où sont partis tes fichiers",
         }
     } else {
         Texts {
             pending_some: "File waiting downloads ({n})",
             pending_none: "Nothing waiting",
             history: "Where did my files go",
+            settings: "Rules and settings",
             pause: "Pause",
             resume: "Resume",
             autostart: "Start with Windows",
@@ -55,7 +56,6 @@ pub fn texts(lang: &str) -> Texts {
             tip_idle: "Landing is watching your downloads",
             tip_pending: "Landing: {n} file(s) to file",
             tip_paused: "Landing is paused",
-            history_title: "Landing: where your files went",
         }
     }
 }
@@ -66,6 +66,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, count: usize, paused: bool) -> tau
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
     let pending = MenuItem::with_id(app, "pending", pending_text, count > 0, None::<&str>)?;
     let history = MenuItem::with_id(app, "history", t.history, true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", t.settings, true, None::<&str>)?;
     let pause = MenuItem::with_id(app, "pause", if paused { t.resume } else { t.pause }, true, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(app, "autostart", t.autostart, true, autostart_on, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", t.quit, true, None::<&str>)?;
@@ -74,6 +75,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, count: usize, paused: bool) -> tau
         &[
             &pending,
             &history,
+            &settings,
             &PredefinedMenuItem::separator(app)?,
             &pause,
             &autostart,
@@ -92,7 +94,8 @@ pub fn create(app: &AppHandle, count: usize, paused: bool) -> tauri::Result<()> 
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "pending" => crate::commands::open_queue(app),
-            "history" => crate::windows::open_history(app, texts(&crate::lang()).history_title),
+            "history" => crate::windows::open_main(app, "history"),
+            "settings" => crate::windows::open_main(app, "settings"),
             "pause" => {
                 let core = app.state::<Core>();
                 let paused = {
@@ -103,6 +106,7 @@ pub fn create(app: &AppHandle, count: usize, paused: bool) -> tauri::Result<()> 
                 };
                 crate::info!("pause : {paused}");
                 core.queue_changed("update");
+                let _ = app.emit("settings-changed", ());
             }
             "autostart" => {
                 let al = app.autolaunch();
@@ -112,6 +116,7 @@ pub fn create(app: &AppHandle, count: usize, paused: bool) -> tauri::Result<()> 
                 }
                 let core = app.state::<Core>();
                 core.queue_changed("update");
+                let _ = app.emit("settings-changed", ());
             }
             "quit" => app.exit(0),
             _ => {}
@@ -123,7 +128,7 @@ pub fn create(app: &AppHandle, count: usize, paused: bool) -> tauri::Result<()> 
                 if count > 0 {
                     crate::commands::open_queue(app);
                 } else {
-                    crate::windows::open_history(app, texts(&crate::lang()).history_title);
+                    crate::windows::open_main(app, "history");
                 }
             }
         })

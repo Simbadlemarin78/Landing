@@ -42,7 +42,7 @@ let activeId = null;
 /** @type {Map<string, Selection>} */
 const selections = new Map();
 let visible = false;
-/** @type {"queue" | "done" | "welcome"} */
+/** @type {"queue" | "done" | "auto" | "welcome"} */
 let view = "queue";
 let busy = false;
 
@@ -63,6 +63,10 @@ async function present(focus = false) {
 async function hide() {
   stopTimer();
   visible = false;
+  // Une règle proposée sans réponse sera reproposée au prochain rangement semblable.
+  proposal = null;
+  proposalAnswer = "";
+  autoNotes = [];
   await invoke("popup_hide");
 }
 
@@ -373,6 +377,8 @@ function render() {
       <div class="countdown" aria-hidden="true"><span></span></div>
       ${batch ? `<div class="batch-bar"><strong>${esc(title)}</strong><span class="spacer"></span>
         <button class="link-btn" data-act="commit-all" title="${esc(t.fileAllHint)}">${esc(t.fileAll)}</button></div>` : ""}
+      ${renderAutoNotes()}
+      ${renderProposal()}
       ${renderCard(active)}
       ${others.map(renderRow).join("")}
     </div>`;
@@ -405,10 +411,11 @@ async function commit(item, openAfter = false) {
     const args = s.extract
       ? { id: item.id, folder: dest.folder, name, create: dest.create, choice: dest.choice }
       : { id: item.id, folder: dest.folder, name, create: dest.create, openAfter, choice: dest.choice };
-    /** @type {{ status: string, path: string | null, entryId: string | null }} */
+    /** @type {{ status: string, path: string | null, entryId: string | null, rule: Proposal | null }} */
     const res = await invoke(cmd, args);
     selections.delete(item.id);
     lastFiled = res.status === "done" ? { name: `${name}${s.extract || !item.ext ? "" : "." + item.ext}`, where: dest.label, entryId: res.entryId } : null;
+    if (res.rule) proposal = res.rule;
     return true;
   } catch (e) {
     s.error = errorText(e);
@@ -420,6 +427,60 @@ async function commit(item, openAfter = false) {
 
 /** @type {{ name: string, where: string, entryId: string | null } | null} */
 let lastFiled = null;
+
+/**
+ * Règle proposée après un 3e rangement identique, en attente de réponse.
+ * @typedef {{ key: string, kind: "page" | "source" | "word", label: string, ext: string | null, folder: string, folderLabel: string, count: number }} Proposal
+ */
+/** @type {Proposal | null} */
+let proposal = null;
+/** Réponse donnée : message de confirmation affiché à la place de la question. */
+let proposalAnswer = "";
+
+function renderProposal() {
+  if (proposalAnswer) return `<div class="proposal" role="status"><p>${esc(proposalAnswer)}</p></div>`;
+  if (!proposal) return "";
+  const p = proposal;
+  const q = p.kind === "word" ? t.proposeWord(p.label, p.folderLabel, p.count) : t.proposeSource(p.label, p.folderLabel, p.count);
+  return `
+    <div class="proposal" role="group" aria-label="${esc(t.rulesTitle)}">
+      <p>${esc(q)}</p>
+      <div class="actions">
+        <button class="btn btn-secondary" data-act="rule-yes">${esc(t.proposeYes)}</button>
+        <button class="btn btn-quiet" data-act="rule-no">${esc(t.proposeNo)}</button>
+      </div>
+    </div>`;
+}
+
+/** @param {boolean} accept */
+async function answerProposal(accept) {
+  if (!proposal) return;
+  const key = proposal.key;
+  proposal = null;
+  try {
+    await invoke(accept ? "accept_rule" : "decline_rule", { key });
+    proposalAnswer = accept ? t.ruleCreated : "";
+  } catch (e) {
+    proposalAnswer = "";
+  }
+  if (view === "done") showDone(true);
+  else if (view === "queue" && items.length) {
+    render();
+    await present(false);
+  }
+  if (proposalAnswer) {
+    window.setTimeout(() => {
+      proposalAnswer = "";
+      if (view === "done") hide();
+      else if (view === "queue" && visible && items.length) {
+        render();
+        present(false);
+      }
+    }, 2500);
+  } else if (view === "done") {
+    hide();
+  }
+}
 
 /** @param {Item} item */
 async function browse(item) {
@@ -449,8 +510,26 @@ async function commitAll() {
   await refresh("filed");
 }
 
-/** Confirmation brève avec « Annuler », puis fermeture. */
-function showDone() {
+let doneToken = 0;
+
+/**
+ * Ferme la confirmation après `ms`, sauf si la souris est dessus (on attend qu'elle parte).
+ * @param {number} ms
+ */
+function closeDoneLater(ms) {
+  const token = ++doneToken;
+  window.setTimeout(() => {
+    if (token !== doneToken || (view !== "done" && view !== "auto")) return;
+    if (!document.body.matches(":hover")) hide();
+    else document.body.addEventListener("mouseleave", () => token === doneToken && (view === "done" || view === "auto") && hide(), { once: true });
+  }, ms);
+}
+
+/**
+ * Confirmation brève avec « Annuler », puis fermeture.
+ * @param {boolean} [keep] redessine sans relancer la fermeture automatique
+ */
+function showDone(keep = false) {
   view = "done";
   const f = lastFiled;
   root.innerHTML = `
@@ -463,13 +542,73 @@ function showDone() {
         </div>
         ${f?.entryId ? `<button class="btn btn-quiet" data-act="undo" data-entry="${esc(f.entryId)}">${glyphs.undo} ${esc(t.undo)}</button>` : ""}
       </div>
+      ${renderProposal()}
     </div>`;
   stopTimer();
   present(false);
-  window.setTimeout(() => {
-    if (view === "done" && !document.body.matches(":hover")) hide();
-    else if (view === "done") document.body.addEventListener("mouseleave", () => view === "done" && hide(), { once: true });
-  }, 3500);
+  if (!keep) closeDoneLater(proposal ? 20_000 : 3500);
+}
+
+/**
+ * Fichier rangé par une règle : notification discrète avec « Annuler ».
+ * @typedef {{ entryId: string, name: string, folderLabel: string, trail: string, ruleId: string, ruleLabel: string, ruleKind: string }} AutoFiled
+ * @param {AutoFiled} a
+ */
+function showAuto(a) {
+  // Une fenêtre de rangement est ouverte : on ne l'interrompt pas, la notification
+  // s'affiche en tête de la liste.
+  if (view === "queue" && visible && items.length) {
+    autoNotes.push(a);
+    render();
+    present(false);
+    window.setTimeout(() => {
+      autoNotes = autoNotes.filter((n) => n !== a);
+      if (view === "queue" && visible && items.length) {
+        render();
+        present(false);
+      }
+    }, 8000);
+    return;
+  }
+  view = "auto";
+  const where = a.trail ? `${a.folderLabel} (${a.trail})` : a.folderLabel;
+  root.innerHTML = `
+    <div class="shell">
+      <div class="done" role="status">
+        <span class="check">${glyphs.check}</span>
+        <div style="min-width:0">
+          <div class="what" title="${esc(where)}">${esc(`${t.autoFiled} ${t.filedIn(a.folderLabel)}`)}</div>
+          <div class="where" title="${esc(a.name)}">${esc(a.name)}</div>
+          <div class="auto-note">${esc(t.autoBy(a.ruleLabel))}</div>
+        </div>
+        <button class="btn btn-quiet" data-act="undo" data-entry="${esc(a.entryId)}">${glyphs.undo} ${esc(t.undo)}</button>
+      </div>
+    </div>`;
+  stopTimer();
+  present(false);
+  closeDoneLater(7000);
+}
+
+/** @type {AutoFiled[]} */
+let autoNotes = [];
+
+function renderAutoNotes() {
+  return autoNotes
+    .map(
+      (a) => `
+      <div class="proposal" role="status">
+        <p><strong>${esc(t.autoFiled)}</strong> : ${esc(`${a.name} ${t.filedIn(a.folderLabel)}`)}</p>
+        <div class="actions"><button class="btn btn-quiet" data-act="undo" data-entry="${esc(a.entryId)}">${glyphs.undo} ${esc(t.undo)}</button></div>
+      </div>`,
+    )
+    .join("");
+}
+
+/** Bienvenue : enregistre le choix du démarrage automatique. */
+async function saveWelcomeChoices() {
+  const auto = /** @type {HTMLInputElement | null} */ (document.getElementById("welcome-autostart"));
+  await invoke("mark_welcomed");
+  if (auto) await invoke("update_settings", { patch: { autostart: auto.checked } }).catch((e) => log("error", `démarrage automatique : ${errorText(e)}`));
 }
 
 function showWelcome() {
@@ -480,6 +619,7 @@ function showWelcome() {
         <div class="sign-strip">${glyphs.land} ${esc(t.welcomeTitle)}</div>
         <p>${esc(t.welcomeBody)}</p>
         <p>${esc(t.welcomeTray)}</p>
+        <label class="toggle"><input type="checkbox" id="welcome-autostart" checked> ${esc(t.welcomeAutostart)}</label>
         <div class="actions">
           <button class="btn btn-primary" data-act="try">${esc(t.welcomeTry)}</button>
           <span class="spacer"></span>
@@ -580,17 +720,28 @@ root.addEventListener("click", async (ev) => {
       if (item?.duplicateOf) await invoke("reveal_path", { path: item.duplicateOf }).catch(() => {});
       return;
     case "undo": {
-      const entry = target.closest("[data-entry]")?.getAttribute("data-entry");
+      const btn = target.closest("[data-entry]");
+      const entry = btn?.getAttribute("data-entry");
       if (entry) {
-        await invoke("undo_entry", { id: entry }).catch(() => {});
-        const where = root.querySelector(".done .where");
-        if (where) where.textContent = t.undone;
-        root.querySelector('[data-act="undo"]')?.remove();
+        /** @type {{ rulePaused: string | null } | null} */
+        const res = await invoke("undo_entry", { id: entry }).catch(() => null);
+        const msg = res?.rulePaused ? t.rulePaused(res.rulePaused) : t.undone;
+        const box = btn?.closest(".done, .proposal");
+        const where = box?.querySelector(".where, p");
+        if (where) where.textContent = msg;
+        box?.querySelector(".auto-note")?.remove();
+        btn?.remove();
+        autoNotes = autoNotes.filter((n) => n.entryId !== entry);
+        await present(false);
       }
       return;
     }
+    case "rule-yes":
+      return answerProposal(true);
+    case "rule-no":
+      return answerProposal(false);
     case "try": {
-      await invoke("mark_welcomed");
+      await saveWelcomeChoices();
       /** @type {number} */
       const n = await invoke("try_recent", { count: 5 });
       if (!n) {
@@ -603,7 +754,7 @@ root.addEventListener("click", async (ev) => {
       return; // les fichiers arrivent par `queue-changed`
     }
     case "welcome-later":
-      await invoke("mark_welcomed");
+      await saveWelcomeChoices();
       view = "queue";
       return hide();
   }
@@ -636,7 +787,7 @@ root.addEventListener("change", (ev) => {
 });
 
 document.addEventListener("keydown", async (ev) => {
-  if (view === "done" && ev.key === "Escape") return hide();
+  if ((view === "done" || view === "auto") && ev.key === "Escape") return hide();
   if (view !== "queue") return;
   const item = items.find((i) => i.id === activeId);
   if (!item) return;
@@ -701,6 +852,21 @@ async function main() {
       return;
     }
     if (visible) await refresh(reason === "content" ? "content" : "update");
+  });
+
+  await listen("auto-filed", (e) => showAuto(/** @type {AutoFiled} */ (e.payload)));
+  await listen("settings-changed", async () => {
+    /** @type {{ lang: string, timeoutSecs: number }} */
+    const b = await invoke("get_bootstrap");
+    timeoutMs = Math.max(5, b.timeoutSecs) * 1000;
+    if (b.lang !== document.documentElement.lang) {
+      t = texts(b.lang);
+      document.documentElement.lang = b.lang;
+      if (visible && view === "queue" && items.length) {
+        render();
+        await present(false);
+      }
+    }
   });
 
   if (!boot.welcomed) showWelcome();

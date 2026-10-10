@@ -1,10 +1,11 @@
-//! Fenêtres : la fenêtre de rangement (préchargée, cachée) et l'historique.
+//! Fenêtres : la fenêtre de rangement (préchargée, cachée) et la fenêtre principale
+//! (historique, règles, réglages).
 //!
 //! La fenêtre de rangement est créée au démarrage et reste chargée en mémoire :
 //! l'afficher est alors quasi instantané (objectif < 0,5 s), alors que créer une
 //! fenêtre web à la demande prendrait plusieurs centaines de millisecondes.
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::platform;
 
@@ -99,20 +100,28 @@ pub fn popup_visible(app: &AppHandle) -> bool {
     }
 }
 
-pub fn open_history(app: &AppHandle, title: &str) {
+/// Ouvre la fenêtre principale (historique, règles, réglages) sur l'onglet demandé.
+pub fn open_main(app: &AppHandle, tab: &str) {
+    let tab = match tab {
+        "rules" | "settings" => tab,
+        _ => "history",
+    };
     if let Some(w) = app.get_webview_window(HISTORY) {
+        let _ = w.emit("show-tab", tab);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
     }
+    // L'onglet d'ouverture est transmis par un script exécuté avant la page.
     let built = WebviewWindowBuilder::new(app, HISTORY, WebviewUrl::App("history.html".into()))
-        .title(title)
-        .inner_size(880.0, 640.0)
-        .min_inner_size(560.0, 420.0)
+        .initialization_script(&format!("window.__LANDING_TAB = {tab:?};"))
+        .title("Landing")
+        .inner_size(880.0, 660.0)
+        .min_inner_size(560.0, 440.0)
         .center()
         .build();
     if let Err(e) = built {
-        crate::warn!("historique : {e}");
+        crate::warn!("fenêtre principale : {e}");
     }
 }

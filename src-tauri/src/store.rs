@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use landing_core::engine::LearnEvent;
+use landing_core::rules::{Observation, Rule, Trigger};
 use landing_core::naming::split_name;
 use landing_core::text::stems;
 use landing_core::zone::source_keys_for_host;
@@ -49,6 +50,10 @@ pub struct Settings {
     pub welcomed: bool,
     /// Lire quelques documents de chaque dossier pour savoir de quoi il parle (local).
     pub read_folder_contents: bool,
+    /// Langue de l'interface : `auto` (celle de Windows), `fr` ou `en`.
+    pub language: String,
+    /// Lire le texte des images et des PDF scannés (reconnaissance de Windows, locale).
+    pub ocr: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +65,8 @@ impl Default for Settings {
             extra_roots: Vec::new(),
             welcomed: false,
             read_folder_contents: true,
+            language: "auto".into(),
+            ocr: true,
         }
     }
 }
@@ -109,7 +116,8 @@ pub struct HistoryEntry {
     pub to: Option<String>,
     pub host: Option<String>,
     pub size: u64,
-    /// Rang de la proposition choisie : 0, 1, 2 ; -1 = Parcourir ; -2 = nouveau dossier.
+    /// Rang de la proposition choisie : 0, 1, 2 ; -1 = Parcourir ; -2 = nouveau dossier ;
+    /// -3 = corbeille ; -4 = règle automatique.
     pub choice: i32,
     /// Le nom choisi est-il celui proposé en premier ?
     #[serde(default)]
@@ -122,7 +130,13 @@ pub struct HistoryEntry {
     /// Racines des principaux mots du contenu (vide pour un document sensible).
     #[serde(default)]
     pub keywords: Vec<String>,
+    /// Règle automatique qui a rangé ce fichier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
+
+/// Choix enregistré pour un rangement fait par une règle automatique.
+pub const CHOICE_RULE: i32 = -4;
 
 impl HistoryEntry {
     pub fn original_name(&self) -> String {
@@ -217,6 +231,126 @@ impl History {
 
     pub fn learn_events(&self) -> Vec<LearnEvent> {
         self.entries.iter().filter_map(|e| e.learn_event()).collect()
+    }
+
+    /// Rangements actifs vus par les règles automatiques (du plus ancien au plus récent).
+    pub fn rule_observations(&self) -> Vec<Observation> {
+        self.entries
+            .iter()
+            .filter(|e| e.undone_at.is_none() && e.action != Action::Trash)
+            .filter_map(|e| {
+                let folder = PathBuf::from(e.to.as_ref()?).parent()?.to_path_buf();
+                let (stem, ext) = split_name(&e.original_name());
+                let sources = if e.sources.is_empty() { e.host.as_deref().map(source_keys_for_host).unwrap_or_default() } else { e.sources.clone() };
+                Some(Observation { folder, sources, name_stems: stems(&stem), ext: ext.to_lowercase() })
+            })
+            .collect()
+    }
+
+    /// Chiffres de l'historique sur une période : de quoi mesurer la qualité des propositions.
+    pub fn stats(&self, since_ms: u64) -> Stats {
+        let mut st = Stats::default();
+        for e in self.entries.iter().filter(|e| e.ts >= since_ms) {
+            match e.action {
+                Action::Trash => st.trashed += 1,
+                _ if e.undone_at.is_some() => st.undone += 1,
+                _ if e.choice == CHOICE_RULE => st.automatic += 1,
+                _ => {
+                    st.filed += 1;
+                    match e.choice {
+                        0 => st.first += 1,
+                        1 | 2 => st.other_suggestion += 1,
+                        -2 => st.new_folder += 1,
+                        _ => st.browsed += 1,
+                    }
+                    if e.first_name {
+                        st.first_name += 1;
+                    }
+                }
+            }
+        }
+        st
+    }
+}
+
+/// Chiffres de l'historique (fenêtre principale, et critère de succès de la V1 :
+/// 70 % des fichiers rangés sur la première proposition).
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    /// Rangés à la main (hors annulés et règles).
+    pub filed: u32,
+    /// … dont sur la première proposition.
+    pub first: u32,
+    /// … dont sur la 2e ou 3e proposition.
+    pub other_suggestion: u32,
+    /// … dont dans un nouveau dossier proposé.
+    pub new_folder: u32,
+    /// … dont via « Parcourir ».
+    pub browsed: u32,
+    /// … dont avec le premier nom proposé.
+    pub first_name: u32,
+    /// Rangés par une règle automatique.
+    pub automatic: u32,
+    pub trashed: u32,
+    pub undone: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Règles automatiques
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleRecord {
+    pub id: String,
+    /// Clé du déclencheur (`src:host:…`, `word:racine.ext`), voir `landing_core::rules`.
+    pub trigger: String,
+    /// Description lisible : le site, ou le mot tel qu'écrit par l'utilisateur.
+    pub label: String,
+    pub folder: String,
+    pub enabled: bool,
+    pub created: u64,
+    #[serde(default)]
+    pub applied: u32,
+    #[serde(default)]
+    pub last_applied: Option<u64>,
+}
+
+impl RuleRecord {
+    pub fn to_rule(&self) -> Option<Rule> {
+        Some(Rule { id: self.id.clone(), trigger: Trigger::from_key(&self.trigger)?, folder: PathBuf::from(&self.folder), enabled: self.enabled })
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RulesFile {
+    pub rules: Vec<RuleRecord>,
+    /// Propositions refusées : on ne les refait pas.
+    pub declined: Vec<String>,
+}
+
+impl RulesFile {
+    pub fn load(path: &Path) -> RulesFile {
+        fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(self) {
+            if let Err(e) = write_atomic(path, &bytes) {
+                crate::warn!("règles non enregistrées : {e}");
+            }
+        }
+    }
+
+    pub fn active(&self) -> Vec<Rule> {
+        self.rules.iter().filter_map(|r| r.to_rule()).collect()
+    }
+
+    /// Clés déjà réglées : règles existantes (actives ou non) et refus.
+    pub fn known_keys(&self) -> Vec<String> {
+        self.rules.iter().map(|r| r.trigger.clone()).chain(self.declined.iter().cloned()).collect()
     }
 }
 
