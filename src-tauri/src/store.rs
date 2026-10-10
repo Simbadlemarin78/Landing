@@ -54,6 +54,8 @@ pub struct Settings {
     pub language: String,
     /// Lire le texte des images et des PDF scannés (reconnaissance de Windows, locale).
     pub ocr: bool,
+    /// Le démarrage automatique a déjà été réglé (au premier lancement, puis par l'utilisateur).
+    pub autostart_decided: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +69,7 @@ impl Default for Settings {
             read_folder_contents: true,
             language: "auto".into(),
             ocr: true,
+            autostart_decided: false,
         }
     }
 }

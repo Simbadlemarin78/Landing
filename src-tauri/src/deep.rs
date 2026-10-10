@@ -67,9 +67,15 @@ pub fn start(core: Core) {
         .name("landing-deep".into())
         .spawn(move || {
             while !core.index_ready.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(100));
             }
-            // Laisse l'app démarrer tranquillement.
+            // Tout de suite : les signatures déjà connues (cache), sans lire de fichier,
+            // pour que les premiers fichiers analysés en profitent.
+            if core.settings.lock().unwrap().read_folder_contents {
+                warm(&core);
+            }
+            core.content_ready.store(true, Ordering::SeqCst);
+            // Puis la vraie passe, après avoir laissé l'app démarrer tranquillement.
             std::thread::sleep(Duration::from_secs(5));
             loop {
                 if core.settings.lock().unwrap().read_folder_contents {
@@ -79,6 +85,33 @@ pub fn start(core: Core) {
             }
         })
         .ok();
+}
+
+/// Signatures des dossiers à partir du cache seul (aucune lecture de fichier).
+fn warm(core: &Core) {
+    let t = Instant::now();
+    let cache = load_cache(&cache_path(core));
+    let mut by_folder: HashMap<String, Vec<&CacheEntry>> = HashMap::new();
+    for (path, entry) in &cache {
+        if entry.terms.is_empty() {
+            continue;
+        }
+        if let Some(parent) = Path::new(path).parent() {
+            by_folder.entry(landing_core::scan::path_key(parent)).or_default().push(entry);
+        }
+    }
+    let folders: Vec<PathBuf> = core.index.read().unwrap().folders.iter().map(|f| f.path.clone()).collect();
+    let mut signed = 0;
+    let mut ci = core.content_index.write().unwrap();
+    for folder in folders {
+        let Some(entries) = by_folder.get_mut(&landing_core::scan::path_key(&folder)) else { continue };
+        entries.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        let sigs: Vec<Vec<(String, f32)>> = entries.iter().take(FILES_PER_FOLDER).map(|e| e.terms.clone()).collect();
+        ci.set_folder(&folder, folder_signature(&sigs));
+        signed += 1;
+    }
+    drop(ci);
+    crate::info!("contenu des dossiers (cache) : {signed} dossiers décrits en {} ms", t.elapsed().as_millis());
 }
 
 fn run_pass(core: &Core) {

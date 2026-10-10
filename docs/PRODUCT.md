@@ -61,3 +61,18 @@ Hors périmètre : réorganiser tout le PC. C'est un autre produit, et c'est là
 - Le dossier Téléchargements est vide chaque soir.
 - Au moins 70 % des fichiers sont rangés en un clic sur la première proposition (mesuré dans l'historique : `choice == 0`).
 - La fenêtre apparaît en moins de 0,5 s ; les noms IA en moins de 2 s.
+
+## État au 11 octobre 2026
+
+| Fonction | État |
+|---|---|
+| V1 complète (fenêtre, dossiers, noms, sensibles, historique, annulation, doublons, installeurs, archives, FR/EN) | Fait, testé sur le PC de Jean |
+| Lecture du contenu (PDF, Office, OpenDocument, texte) et des dossiers | Fait |
+| Lecture des images et PDF scannés (OCR de Windows, local) | Fait |
+| Mémoire de la source (même page, même site ; messageries comptées peu) | Fait |
+| Règles automatiques (V1.1) | Fait |
+| Mesure du taux de première proposition (historique) | Fait |
+| Réglages (pause, démarrage, délai, langue, lecture des dossiers, OCR, dossiers où ranger) | Fait |
+| Grand ménage de Téléchargements | Fait (les 150 plus récents par passe) |
+| Installeur Windows (NSIS, par utilisateur) | Fait, non signé |
+| Noms IA (Pro), paiement, Microsoft Store, Bureau et captures | À faire (V2) |

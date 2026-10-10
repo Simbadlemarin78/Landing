@@ -731,6 +731,11 @@ root.addEventListener("click", async (ev) => {
         const res = await invoke("undo_entry", { id: entry }).catch(() => null);
         const msg = res?.rulePaused ? t.rulePaused(res.rulePaused) : t.undone;
         const box = btn?.closest(".done, .proposal");
+        // Le rangement est annulé : la règle qu'il aurait justifiée n'a plus lieu d'être.
+        if (box?.classList.contains("done") && view === "done" && proposal) {
+          proposal = null;
+          root.querySelector(".proposal")?.remove();
+        }
         const where = box?.querySelector(".where, p");
         if (where) where.textContent = msg;
         box?.querySelector(".auto-note")?.remove();

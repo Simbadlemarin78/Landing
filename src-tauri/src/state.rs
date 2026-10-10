@@ -195,6 +195,8 @@ pub struct AppCore {
     pub learned: RwLock<Learned>,
     pub index: RwLock<FolderIndex>,
     pub index_ready: AtomicBool,
+    /// Signatures de contenu des dossiers chargées (depuis le cache, au démarrage).
+    pub content_ready: AtomicBool,
     /// Signature de contenu de chaque dossier (voir `deep.rs`).
     pub content_index: RwLock<ContentIndex>,
     /// Chemins que l'app vient d'écrire elle-même (annulation) : à ne pas reproposer.
@@ -229,6 +231,7 @@ impl AppCore {
             learned: RwLock::new(learned),
             index: RwLock::new(FolderIndex::default()),
             index_ready: AtomicBool::new(false),
+            content_ready: AtomicBool::new(false),
             content_index: RwLock::new(ContentIndex::default()),
             self_written: Mutex::new(HashMap::new()),
             dismissed: Mutex::new(HashSet::new()),
@@ -383,10 +386,11 @@ impl AppCore {
         if !md.is_file() {
             return None;
         }
-        // On attend l'index quelques secondes au démarrage, pour des propositions utiles.
+        // On attend l'index (et les signatures de contenu en cache) quelques secondes au
+        // démarrage, pour des propositions utiles.
         let start = Instant::now();
-        while !self.index_ready.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(8) {
-            std::thread::sleep(Duration::from_millis(100));
+        while !(self.index_ready.load(Ordering::SeqCst) && self.content_ready.load(Ordering::SeqCst)) && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(50));
         }
 
         let file_name = path.file_name()?.to_string_lossy().into_owned();

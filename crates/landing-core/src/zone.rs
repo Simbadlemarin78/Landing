@@ -176,6 +176,28 @@ pub fn source_keys_for_host(host: &str) -> Vec<String> {
     keys
 }
 
+/// Messageries, transferts et stockages en ligne : tout y transite, quel que soit
+/// le sujet. La source ne dit presque rien du dossier, on la compte peu.
+const CARRIER_HOSTS: &[&str] = &[
+    "mail.google.com", "mail.yahoo.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com",
+    "mail.proton.me", "webmail", "web.whatsapp.com", "web.telegram.org", "messenger.com", "discord.com",
+    "cdn.discordapp.com", "media.discordapp.net", "teams.microsoft.com", "slack.com", "files.slack.com",
+    "drive.google.com", "drive.usercontent.google.com", "docs.google.com", "onedrive.live.com",
+    "1drv.ms", "dropbox.com", "dl.dropboxusercontent.com", "wetransfer.com", "we.tl", "icloud.com",
+    "mail.ovh.net", "webmail.free.fr", "mail.orange.fr", "mail.sfr.fr", "laposte.net", "ymail.com",
+];
+const CARRIER_DOMAINS: &[&str] = &["google.com", "yahoo.com", "live.com", "office.com", "office365.com", "googleusercontent.com", "whatsapp.com", "discordapp.com", "dropboxusercontent.com"];
+
+/// Vrai pour une messagerie, un transfert ou un stockage en ligne (clé de source ou hôte).
+pub fn is_carrier(key: &str) -> bool {
+    let value = key.split_once(':').map(|(_, v)| v).unwrap_or(key);
+    let host = value.split('/').next().unwrap_or(value);
+    if key.starts_with("domain:") {
+        return CARRIER_DOMAINS.contains(&host);
+    }
+    CARRIER_HOSTS.iter().any(|c| host == *c || host.ends_with(&format!(".{c}")) || host.starts_with("webmail."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

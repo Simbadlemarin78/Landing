@@ -569,7 +569,8 @@ pub fn propose_names(file_name: &str, ctx: &NameContext) -> Vec<String> {
         for t in [title.clone(), content_title.clone()].into_iter().flatten() {
             push(t);
         }
-        if let Some(brand) = ctx.host.as_deref().and_then(brand_of) {
+        // « Document EDF » dit quelque chose ; « Document Yahoo » (une messagerie) non.
+        if let Some(brand) = ctx.host.as_deref().filter(|h| !crate::zone::is_carrier(h)).and_then(brand_of) {
             push(format!("{} {}", kind_label(kind), brand));
         }
         if let Some(k) = from_keywords {
@@ -715,6 +716,11 @@ mod tests {
         let none = NameContext::default();
         assert_eq!(propose_names("facture_edf_octobre.pdf", &none), vec!["Facture edf octobre", "facture_edf_octobre"]);
         assert_eq!(propose_names("Rapport.pdf", &none), vec!["Rapport"]);
+
+        let mail = NameContext { host: Some("mail.yahoo.com".into()), content_title: Some("Sous-groupes finis de GLn(Z)".into()), ..Default::default() };
+        let names = propose_names("WhatsApp Scan 2024-12-20 at 17.17.10 (1).pdf", &mail);
+        assert_eq!(names[0], "Sous-groupes finis de GLn(Z)");
+        assert!(!names.iter().any(|n| n.contains("Yahoo")), "{names:?}");
 
         let titled = NameContext { document_title: Some("Contrat de location - Appartement".into()), ..Default::default() };
         assert_eq!(propose_names("scan_0042.pdf", &titled)[0], "Contrat de location - Appartement");

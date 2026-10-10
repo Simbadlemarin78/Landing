@@ -68,10 +68,21 @@ fn main() {
             std::fs::create_dir_all(&data_dir)?;
             log::init(data_dir.join("landing.log"));
 
-            let settings = Settings::load(&data_dir.join("settings.json"));
+            let mut settings = Settings::load(&data_dir.join("settings.json"));
             set_lang(&settings.language);
             ocr::set_enabled(settings.ocr);
             crate::info!("démarrage de Landing {} ({})", env!("CARGO_PKG_VERSION"), lang());
+            // Version installée, premier lancement : Landing démarre avec Windows (c'est ce
+            // qui le rend utile). La bienvenue propose de le désactiver, le menu aussi.
+            if !cfg!(debug_assertions) && !settings.autostart_decided {
+                use tauri_plugin_autostart::ManagerExt;
+                match app.autolaunch().enable() {
+                    Ok(()) => crate::info!("démarrage automatique activé (premier lancement)"),
+                    Err(e) => crate::warn!("démarrage automatique : {e}"),
+                }
+                settings.autostart_decided = true;
+                settings.save(&data_dir.join("settings.json"));
+            }
             let history = History::load(&data_dir.join("history.jsonl"));
             let paths = KnownPaths::detect(data_dir.clone(), &settings.extra_roots);
             crate::info!("téléchargements : {}", paths.downloads.display());

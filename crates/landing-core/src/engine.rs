@@ -43,27 +43,7 @@ const W_FREQUENCY: f32 = 0.5;
 const W_RECENCY: f32 = 0.4;
 const W_ACTIVITY: f32 = 0.2;
 
-/// Messageries, transferts et stockages en ligne : tout y transite, quel que soit
-/// le sujet. La source ne dit presque rien du dossier, on la compte peu.
-const CARRIER_HOSTS: &[&str] = &[
-    "mail.google.com", "mail.yahoo.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com",
-    "mail.proton.me", "webmail", "web.whatsapp.com", "web.telegram.org", "messenger.com", "discord.com",
-    "cdn.discordapp.com", "media.discordapp.net", "teams.microsoft.com", "slack.com", "files.slack.com",
-    "drive.google.com", "drive.usercontent.google.com", "docs.google.com", "onedrive.live.com",
-    "1drv.ms", "dropbox.com", "dl.dropboxusercontent.com", "wetransfer.com", "we.tl", "icloud.com",
-    "mail.ovh.net", "webmail.free.fr", "mail.orange.fr", "mail.sfr.fr", "laposte.net",
-];
-const CARRIER_DOMAINS: &[&str] = &["google.com", "yahoo.com", "live.com", "office.com", "office365.com", "googleusercontent.com", "whatsapp.com", "discordapp.com", "dropboxusercontent.com"];
-
-/// Vrai pour une messagerie, un transfert ou un stockage en ligne (clé de source ou hôte).
-pub fn is_carrier(key: &str) -> bool {
-    let value = key.split_once(':').map(|(_, v)| v).unwrap_or(key);
-    let host = value.split('/').next().unwrap_or(value);
-    if key.starts_with("domain:") {
-        return CARRIER_DOMAINS.contains(&host);
-    }
-    CARRIER_HOSTS.iter().any(|c| host == *c || host.ends_with(&format!(".{c}")) || host.starts_with("webmail."))
-}
+pub use crate::zone::is_carrier;
 
 /// Poids d'une source selon sa précision (et presque rien pour une messagerie).
 fn source_level_weight(key: &str) -> f32 {

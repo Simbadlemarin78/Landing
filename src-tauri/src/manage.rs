@@ -327,6 +327,9 @@ pub fn update_settings(app: AppHandle, core: State<'_, Core>, patch: SettingsPat
         if let Some(v) = patch.language.as_deref() {
             s.language = if matches!(v, "fr" | "en") { v.to_string() } else { "auto".to_string() };
         }
+        if patch.autostart.is_some() {
+            s.autostart_decided = true;
+        }
         s.save(&core.settings_path());
         s.language.clone()
     };
