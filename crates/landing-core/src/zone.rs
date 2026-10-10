@@ -185,6 +185,10 @@ const CARRIER_HOSTS: &[&str] = &[
     "drive.google.com", "drive.usercontent.google.com", "docs.google.com", "onedrive.live.com",
     "1drv.ms", "dropbox.com", "dl.dropboxusercontent.com", "wetransfer.com", "we.tl", "icloud.com",
     "mail.ovh.net", "webmail.free.fr", "mail.orange.fr", "mail.sfr.fr", "laposte.net", "ymail.com",
+    // Outils en ligne (conversion, compression, IA, création) : le fichier est à l'utilisateur, pas au site.
+    "ilovepdf.com", "smallpdf.com", "pdf2go.com", "sejda.com", "convertio.co", "cloudconvert.com", "zamzar.com",
+    "online-convert.com", "tinypng.com", "remove.bg", "photopea.com", "canva.com", "acrobat.adobe.com",
+    "chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com", "notion.so", "veed.io", "kapwing.com",
 ];
 const CARRIER_DOMAINS: &[&str] = &["google.com", "yahoo.com", "live.com", "office.com", "office365.com", "googleusercontent.com", "whatsapp.com", "discordapp.com", "dropboxusercontent.com"];
 

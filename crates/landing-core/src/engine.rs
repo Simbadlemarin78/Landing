@@ -713,6 +713,14 @@ const KEYWORD_FOLDERS: &[(&str, &str)] = &[
     ("manuel", "Notices"),
     ("recette", "Recettes"),
     ("wallpaper", "Fonds d'écran"),
+    ("partition", "Partitions"),
+    ("trumpet", "Partitions"),
+    ("trompette", "Partitions"),
+    ("piano", "Partitions"),
+    ("guitare", "Partitions"),
+    ("guitar", "Partitions"),
+    ("violon", "Partitions"),
+    ("saxophone", "Partitions"),
 ];
 
 /// Nom proposé pour un nouveau dossier : d'après le nom du fichier, puis son contenu,
