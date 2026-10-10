@@ -764,7 +764,30 @@ pub fn suggest(
     }
     all.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
 
-    let mut folders: Vec<Suggestion> = all.iter().filter(|s| s.evidence >= MIN_EVIDENCE).take(k).cloned().collect();
+    // Deux copies d'un même dossier (Bureau local et Bureau dans OneDrive) : une seule
+    // proposition, la plus active, pour ne pas gaspiller une place.
+    let twin_key = |p: &Path| -> String {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let parent = p.parent().and_then(|q| q.file_name()).map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        format!("{parent}/{name}")
+    };
+    let activity = |p: &Path| index.find(p).map(|i| index.folders[i].modified_secs).unwrap_or(0);
+    let mut folders: Vec<Suggestion> = Vec::new();
+    for cand in all.iter().filter(|s| s.evidence >= MIN_EVIDENCE) {
+        if folders.len() >= k {
+            break;
+        }
+        let tk = twin_key(&cand.path);
+        match folders.iter().position(|f| twin_key(&f.path) == tk) {
+            Some(i) => {
+                // Même score à peu près : on garde la copie la plus récemment active.
+                if (folders[i].score - cand.score).abs() < 0.05 && activity(&cand.path) > activity(&folders[i].path) {
+                    folders[i] = cand.clone();
+                }
+            }
+            None => folders.push(cand.clone()),
+        }
+    }
     let best_evidence = folders.first().map(|s| s.evidence).unwrap_or(0.0);
 
     // Repli : la racine adaptée au type de fichier.
@@ -1036,6 +1059,22 @@ mod tests {
             .with_content(keywords("Allianz Habitation. Attestation d'assurance habitation : le contrat couvre le logement.", 30));
         let s = go(&idx, &learned, &sig);
         assert_eq!(names(&s, t.path())[0], "Documents/Administratif", "{:?}", s.folders.iter().map(|f| (f.path.clone(), f.parts.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn twin_folders_are_proposed_once() {
+        let t = TempDir::new("twins");
+        for f in ["Bureau/Administratif/Résultat scolaire/Bulletin.pdf", "OneDrive/Bureau/Administratif/Résultat scolaire/Bulletin.pdf"] {
+            t.file(f, b"x");
+        }
+        let roots = vec![
+            Root { path: t.path().join("Bureau"), role: RootRole::Desktop },
+            Root { path: t.path().join("OneDrive"), role: RootRole::Cloud },
+        ];
+        let idx = scan(&roots, &ScanOptions::default());
+        let s = go(&idx, &Learned::default(), &FileSignals::new("Résultat scolaire 2026.pdf", None));
+        let n = names(&s, t.path());
+        assert_eq!(n.iter().filter(|p| p.ends_with("Administratif/Résultat scolaire")).count(), 1, "{n:?}");
     }
 
     #[test]
