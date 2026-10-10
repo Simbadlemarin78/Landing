@@ -53,7 +53,7 @@ Hors périmètre : réorganiser tout le PC. C'est un autre produit, et c'est là
 ## Découpage
 
 - **V1 (testeurs)** : surveillance, fenêtre, dossiers proposés, noms, détection des fichiers sensibles, historique et annulation, doublons de nom, « Ranger et ouvrir », installeurs, archives et doublons de fichiers, première ouverture, FR/EN.
-- **V1.1** : règles automatiques proposées après 3 choix identiques.
+- **V1.1** : règles automatiques proposées après 3 choix identiques. *(Fait le 11 octobre 2026, avec la lecture des images et PDF scannés par l'OCR de Windows.)*
 - **V2 (lancement public)** : paiement et Pro (noms IA via un serveur relais), Microsoft Store, Bureau et captures d'écran, grand ménage de l'existant.
 
 ## Critères de succès de la V1

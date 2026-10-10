@@ -11,9 +11,9 @@ landing/
 
 ## Pourquoi cette découpe
 
-- **`landing-core` n'a aucune dépendance.** Toute l'intelligence (moteur de dossiers, noms, détection des fichiers sensibles, déplacements sûrs) compile et se teste en quelques secondes, sur n'importe quelle machine, sans Windows ni interface. C'est la partie qui doit être juste ; elle porte 54 tests.
+- **`landing-core` n'a aucune dépendance.** Toute l'intelligence (moteur de dossiers, noms, détection des fichiers sensibles, déplacements sûrs) compile et se teste en quelques secondes, sur n'importe quelle machine, sans Windows ni interface. C'est la partie qui doit être juste ; elle porte 64 tests.
 - **`src-tauri` reste mince.** Il branche le cœur sur le système : surveillance du dossier, fenêtres, icône, fichiers de données. Les appels Win32 sont isolés dans `platform.rs`, ce qui facilitera un portage Mac.
-- **`ui/` sans framework ni bundler.** Trois écrans, chargés localement : du JavaScript moderne en modules suffit, démarre instantanément et se vérifie avec `// @ts-check`. Un faux cœur (`ui/js/mock.js`) permet de travailler l'interface dans un navigateur (`popup.html?mock=batch`).
+- **`ui/` sans framework ni bundler.** Deux fenêtres (rangement ; historique, règles et réglages), chargées localement : du JavaScript moderne en modules suffit, démarre instantanément et se vérifie avec `// @ts-check`. Un faux cœur (`ui/js/mock.js`) permet de travailler l'interface dans un navigateur (`popup.html?mock=batch`).
 
 ## Le trajet d'un téléchargement
 
@@ -21,7 +21,14 @@ landing/
 2. **`state.rs › analyze`** lit le site d'origine (flux `Zone.Identifier` écrit par Windows), propose des noms (`naming`), vérifie la sensibilité (`sensitive`) et interroge le moteur (`engine`). La recherche de doublon (comparaison octet par octet des fichiers de même taille) est faite ensuite, en arrière-plan, pour ne pas retarder la fenêtre.
 3. **`enqueue`** ajoute le fichier à la file, met à jour l'icône et émet `queue-changed`.
 4. **`ui/js/popup.js`** relit la file, dessine, mesure la hauteur et demande `popup_show`. La fenêtre, préchargée et cachée depuis le démarrage, s'affiche via `SetWindowPos(… SWP_NOACTIVATE)` : elle apparaît au premier plan **sans prendre le clavier**.
-5. **`commit_item`** déplace avec `move_no_clobber` (jamais d'écrasement, repli copie vérifiée entre disques), enregistre l'historique, nourrit l'apprentissage et met à jour l'index.
+5. **`commit_item`** déplace avec `move_no_clobber` (jamais d'écrasement, repli copie vérifiée entre disques), puis `AppCore::record_success` enregistre l'historique, nourrit l'apprentissage et met à jour l'index. Si c'est le 3e rangement identique, une règle est proposée (voir plus bas).
+
+## Règles automatiques (`rules.rs`, V1.1)
+
+- **Proposition** : après un rangement à la main, `rules::propose` regarde les fichiers semblables déjà rangés : même page ou même site (jamais une messagerie ni un hébergeur de partage : tout y transite), ou même mot distinctif dans le nom avec la même extension. Si les 3 derniers (et jusqu'aux 6 derniers) sont tous allés dans ce dossier, la fenêtre demande « Les ranger là automatiquement ? ». Un refus est mémorisé.
+- **Application** : à l'arrivée d'un fichier, `rules::matching` cherche une règle active ; si deux règles mènent à deux dossiers différents, on ne devine pas et la fenêtre s'ouvre. Jamais pour un installeur, une archive ou un doublon. Le contenu est lu (jusqu'à 4 s) pour bien nommer, puis le fichier est rangé et une notification discrète s'affiche avec « Annuler ».
+- **Annuler** un rangement automatique remet le fichier dans Téléchargements **et met la règle en pause** : l'utilisateur n'était pas d'accord.
+- Les règles se gèrent dans la fenêtre principale (onglet Règles) : pause, suppression.
 
 ## Le moteur de dossiers (`engine.rs`)
 
@@ -47,6 +54,7 @@ Tout est local et prend quelques millisecondes. L'index (`scan.rs`) lit les **no
 
 - **Le fichier qui arrive** : son texte est lu en parallèle de l'analyse (PDF via `pdf-extract`, Office et OpenDocument via un lecteur ZIP/DEFLATE maison, texte, HTML, RTF). Si la lecture tient en 350 ms, la fenêtre s'ouvre directement avec les propositions qui en tiennent compte ; sinon elle s'ouvre tout de suite et se met à jour à la fin de la lecture, sans changer un choix que l'utilisateur aurait déjà fait.
 - **Les dossiers** : en arrière-plan, 6 documents récents par dossier sont lus pour en tirer une « signature » de mots-clés (`content-cache.json`, relu seulement si un fichier change ; nouvelle passe toutes les 30 min). Première passe sur le PC de Jean : 65 dossiers décrits, 299 documents, environ 2 minutes.
+- **Images et PDF scannés** (`ocr.rs`) : reconnaissance de texte intégrée à Windows (`Windows.Media.Ocr`, langues du profil), PDF rendus par `Windows.Data.Pdf` (3 premières pages). Seulement pour le fichier qui arrive : trop lent pour indexer des centaines de fichiers. Désactivable dans les réglages.
 - **Les documents sensibles** (IBAN, n° de sécu, carte bancaire, mots-clés) détectés dans le texte ne laissent aucun mot-clé dans l'historique.
 - Rien de tout cela ne quitte le PC.
 
@@ -58,6 +66,7 @@ Tout est local et prend quelques millisecondes. L'index (`scan.rs`) lit les **no
 | `history.jsonl` | Un événement par ligne, en ajout seulement ; une annulation ajoute une ligne. L'apprentissage est recalculé depuis ce fichier au démarrage. |
 | `queue.json` | Fichiers mis de côté, retrouvés au redémarrage |
 | `content-cache.json` | Mots-clés des documents déjà lus (signatures des dossiers) |
+| `rules.json` | Règles automatiques acceptées, et propositions refusées |
 | `landing.log` | Journal technique (aucun contenu de fichier) |
 
 ## Développer
@@ -69,4 +78,8 @@ npx tauri dev                # lance l'app avec rechargement
 npx tauri build              # installeur NSIS dans target/release/bundle
 ```
 
-Aperçu de l'interface sans Rust : servir `ui/` (par exemple `python -m http.server`) et ouvrir `popup.html?mock=single|batch|installer|dup|welcome` ou `history.html?mock=1`.
+Aperçu de l'interface sans Rust : servir `ui/` (par exemple `python -m http.server`) et ouvrir `popup.html?mock=single|batch|installer|dup|welcome|rule|rule1|auto` ou `history.html?mock=1#history|rules|settings`.
+
+## Mesurer la qualité
+
+L'onglet Historique affiche, sur 30 jours, la part des fichiers rangés sur la **première** proposition (critère de succès de la V1 : 70 %), avec la répartition 1re proposition / 2e-3e / nouveau dossier / ailleurs, et le nombre de fichiers rangés par des règles. Calcul : `History::stats` (champ `choice` de chaque entrée : 0, 1, 2, -1 Parcourir, -2 nouveau dossier, -3 corbeille, -4 règle).

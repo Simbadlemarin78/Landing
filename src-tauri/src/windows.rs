@@ -92,14 +92,6 @@ pub fn hide_popup(app: &AppHandle) {
     }
 }
 
-pub fn popup_visible(app: &AppHandle) -> bool {
-    let Some(w) = app.get_webview_window(POPUP) else { return false };
-    match hwnd(&w) {
-        Some(h) => platform::is_visible(h),
-        None => w.is_visible().unwrap_or(false),
-    }
-}
-
 /// Ouvre la fenêtre principale (historique, règles, réglages) sur l'onglet demandé.
 pub fn open_main(app: &AppHandle, tab: &str) {
     let tab = match tab {

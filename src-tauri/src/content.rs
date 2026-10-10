@@ -3,6 +3,8 @@
 //! - Office, OpenDocument, texte, HTML, RTF : `landing_core::extract` (sans dépendance).
 //! - PDF : bibliothèque `pdf-extract`, isolée dans un fil (une panne sur un PDF
 //!   malformé ne doit jamais faire tomber l'app) et limitée en temps.
+//! - Images et PDF scannés : reconnaissance de texte de Windows (`ocr.rs`), pour les
+//!   fichiers qui arrivent seulement (trop coûteux pour l'indexation des dossiers).
 //! - Jamais de lecture d'un fichier OneDrive « à la demande » (cela le téléchargerait),
 //!   ni de fichier trop gros.
 
@@ -16,8 +18,13 @@ use landing_core::scan::is_cloud_placeholder;
 /// Taille maximale d'un fichier lu (octets).
 const MAX_FILE_BYTES: u64 = 30 * 1024 * 1024;
 
-/// Ce module sait-il lire le texte de ce type de fichier ?
+/// Ce module sait-il lire le texte de ce type de fichier (fichier qui arrive) ?
 pub fn readable(ext: &str) -> bool {
+    readable_for_index(ext) || (crate::ocr::enabled() && crate::ocr::supports_image(ext))
+}
+
+/// Types lus pour décrire les dossiers (sans OCR : trop lent pour des centaines de fichiers).
+pub fn readable_for_index(ext: &str) -> bool {
     ext.eq_ignore_ascii_case("pdf") || extract::supports(ext)
 }
 
@@ -77,37 +84,56 @@ fn pdf_title(bytes: &[u8]) -> Option<String> {
 
 /// Lit le texte d'un fichier (bloquant). `None` si illisible, trop gros ou dans le cloud.
 pub fn read(path: &Path) -> Option<Extracted> {
+    read_with(path, true)
+}
+
+/// `allow_ocr` : images et PDF scannés passent par la reconnaissance de texte.
+fn read_with(path: &Path, allow_ocr: bool) -> Option<Extracted> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
-    if !readable(&ext) {
+    let image = crate::ocr::supports_image(&ext);
+    if !(readable_for_index(&ext) || (allow_ocr && image)) {
         return None;
     }
     let md = std::fs::metadata(path).ok()?;
     if !md.is_file() || md.len() == 0 || md.len() > MAX_FILE_BYTES || is_cloud_placeholder(&md) {
         return None;
     }
+    if image {
+        let text = crate::ocr::image_text(path)?;
+        return Some(Extracted { text: text.chars().take(MAX_TEXT_CHARS).collect(), title: None });
+    }
     let bytes = std::fs::read(path).ok()?;
     if ext == "pdf" {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = pdf_text(&bytes, &name)?;
-        Some(Extracted { text, title: pdf_title(&bytes) })
+        let title = pdf_title(&bytes);
+        let text = match pdf_text(&bytes, &name) {
+            Some(t) => t,
+            None if allow_ocr => crate::ocr::pdf_text(path)?.chars().take(MAX_TEXT_CHARS).collect(),
+            None => return None,
+        };
+        Some(Extracted { text, title })
     } else {
         extract::extract_from_bytes(&ext, &bytes)
     }
 }
 
-/// Lit le texte dans un fil séparé ; le résultat arrive sur le canal renvoyé.
-pub fn read_async(path: PathBuf) -> mpsc::Receiver<Option<Extracted>> {
+fn spawn_read(path: PathBuf, allow_ocr: bool) -> mpsc::Receiver<Option<Extracted>> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("landing-content".into())
         .spawn(move || {
-            let _ = tx.send(read(&path));
+            let _ = tx.send(read_with(&path, allow_ocr));
         })
         .ok();
     rx
 }
 
-/// Lecture avec délai maximal (pour l'indexation en arrière-plan).
+/// Lit le texte dans un fil séparé ; le résultat arrive sur le canal renvoyé.
+pub fn read_async(path: PathBuf) -> mpsc::Receiver<Option<Extracted>> {
+    spawn_read(path, true)
+}
+
+/// Lecture avec délai maximal, sans OCR (pour l'indexation en arrière-plan).
 pub fn read_with_timeout(path: PathBuf, timeout: Duration) -> Option<Extracted> {
-    read_async(path).recv_timeout(timeout).ok().flatten()
+    spawn_read(path, false).recv_timeout(timeout).ok().flatten()
 }

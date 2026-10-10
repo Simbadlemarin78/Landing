@@ -275,6 +275,7 @@ pub fn update_settings(app: AppHandle, core: State<'_, Core>, patch: SettingsPat
         }
     }
     crate::set_lang(&language);
+    crate::ocr::set_enabled(core.settings.lock().unwrap().ocr);
     crate::info!("réglages : {patch:?}");
     core.queue_changed("update"); // icône et menu (pause, démarrage, langue)
     let _ = app.emit("settings-changed", ());

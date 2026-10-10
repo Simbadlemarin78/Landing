@@ -15,6 +15,7 @@ mod deep;
 mod explain;
 mod log;
 mod manage;
+mod ocr;
 mod platform;
 mod state;
 mod store;
@@ -69,6 +70,7 @@ fn main() {
 
             let settings = Settings::load(&data_dir.join("settings.json"));
             set_lang(&settings.language);
+            ocr::set_enabled(settings.ocr);
             crate::info!("démarrage de Landing {} ({})", env!("CARGO_PKG_VERSION"), lang());
             let history = History::load(&data_dir.join("history.jsonl"));
             let paths = KnownPaths::detect(data_dir.clone(), &settings.extra_roots);

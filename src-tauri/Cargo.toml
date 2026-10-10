@@ -25,10 +25,15 @@ pdf-extract = "0.12"
 # Même version que celle utilisée par pdf-extract (repli et titre des PDF).
 lopdf = "0.42"
 
+# Reconnaissance de texte de Windows (OCR) et rendu des PDF scannés. Même version
+# que celle de Tauri : une seule copie compilée.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
-    "Win32_Foundation",
-    "Win32_Globalization",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
+windows = { version = "0.62", features = [
+    "Data_Pdf",
+    "Foundation",
+    "Foundation_Collections",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage",
+    "Storage_Streams",
 ] }

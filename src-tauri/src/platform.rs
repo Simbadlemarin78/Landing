@@ -63,7 +63,6 @@ mod win {
         pub fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
         pub fn SetForegroundWindow(hwnd: Hwnd) -> i32;
         pub fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, winini: u32) -> i32;
-        pub fn IsWindowVisible(hwnd: Hwnd) -> i32;
     }
 
     #[link(name = "shell32")]
@@ -129,18 +128,6 @@ pub fn hide(hwnd: isize) {
         win::ShowWindow(hwnd, win::SW_HIDE);
     }
     let _ = hwnd;
-}
-
-pub fn is_visible(hwnd: isize) -> bool {
-    #[cfg(windows)]
-    unsafe {
-        return win::IsWindowVisible(hwnd) != 0;
-    }
-    #[allow(unreachable_code)]
-    {
-        let _ = hwnd;
-        false
-    }
 }
 
 /// Ouvre un fichier ou un dossier avec l'application par défaut.

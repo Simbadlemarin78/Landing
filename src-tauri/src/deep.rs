@@ -106,7 +106,7 @@ fn run_pass(core: &Core) {
                     && md.len() > 0
                     && md.len() <= MAX_BYTES
                     && !is_cloud_placeholder(&md)
-                    && crate::content::readable(&ext)
+                    && crate::content::readable_for_index(&ext)
                     && !landing_core::download::is_ignored_name(&e.file_name().to_string_lossy());
                 let mtime = md.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
                 ok.then_some((p, md.len(), mtime))
