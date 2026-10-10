@@ -393,8 +393,13 @@ function secsLabel(s) {
   return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
 }
 
-/** @param {SettingsView} s @param {string | null} error */
-function renderSettings(s, error = null) {
+/**
+ * @param {SettingsView} s
+ * @param {string | null} error
+ * @param {"top" | "roots"} where près de quel réglage afficher l'erreur
+ */
+function renderSettings(s, error = null, where = "top") {
+  const notice = error ? `<div class="notice error settings-error" role="alert">${glyphs.alert}<div>${esc(error)}</div></div>` : "";
   const timeouts = [15, 30, 60, 120];
   if (!timeouts.includes(s.timeoutSecs)) timeouts.push(s.timeoutSecs);
   timeouts.sort((a, b) => a - b);
@@ -410,6 +415,7 @@ function renderSettings(s, error = null) {
     )
     .join("");
   $("panel-settings").innerHTML = `
+    ${where === "top" ? notice : ""}
     <section class="settings-group">
       <h2>${esc(t.secGeneral)}</h2>
       ${switchRow("set-watch", t.watchLabel, s.paused ? t.watchPaused : t.watchHint, !s.paused)}
@@ -425,18 +431,19 @@ function renderSettings(s, error = null) {
     <section class="settings-group">
       <h2>${esc(t.secRoots)}</h2>
       <p class="group-hint">${esc(t.rootsHint(s.downloads))}</p>
-      ${error ? `<div class="notice error">${glyphs.alert}<div>${esc(error)}</div></div>` : ""}
       <ul class="roots">${roots}</ul>
+      ${where === "roots" ? notice : ""}
       <button class="btn btn-secondary" id="add-root">${glyphs.plus} ${esc(t.addRoot)}</button>
     </section>
     <p class="version">${esc(t.version(s.version))}</p>`;
 }
 
-/** @param {string | null} error */
-async function loadSettings(error = null) {
+/** @param {string | null} error @param {"top" | "roots"} where */
+async function loadSettings(error = null, where = "top") {
   /** @type {SettingsView} */
   const s = await invoke("get_settings");
-  renderSettings(s, error);
+  renderSettings(s, error, where);
+  if (error && where === "top") window.scrollTo(0, 0);
 }
 
 /** @param {Record<string, unknown>} patch */
@@ -480,7 +487,7 @@ $("panel-settings").addEventListener("click", async (ev) => {
       const s = await invoke("add_root");
       renderSettings(s);
     } catch (e) {
-      await loadSettings(errorText(e));
+      await loadSettings(errorText(e), "roots");
     }
     return;
   }

@@ -15,6 +15,10 @@ use crate::text::fold;
 pub enum SensitiveReason {
     /// Le nom contient un mot-clé (`passeport`, `rib`, `bulletin de salaire`…).
     NameKeyword(String),
+    /// L'en-tête du document l'annonce (« Carte nationale d'identité », « Bulletin de paie »…).
+    ContentKeyword(String),
+    /// Bande lisible par machine d'un passeport ou d'une carte d'identité (`P<FRA…`).
+    IdDocument,
     Iban,
     SocialSecurityNumber,
     PaymentCard,
@@ -23,7 +27,8 @@ pub enum SensitiveReason {
 impl SensitiveReason {
     pub fn id(&self) -> &'static str {
         match self {
-            SensitiveReason::NameKeyword(_) => "keyword",
+            SensitiveReason::NameKeyword(_) | SensitiveReason::ContentKeyword(_) => "keyword",
+            SensitiveReason::IdDocument => "id",
             SensitiveReason::Iban => "iban",
             SensitiveReason::SocialSecurityNumber => "nir",
             SensitiveReason::PaymentCard => "card",
@@ -43,6 +48,42 @@ const KEYWORDS: &[&str] = &[
     "dossier medical", "resultats d'analyses", "analyses de sang", "acte de naissance", "livret de famille",
     "casier judiciaire", "contrat de travail", "mot de passe", "password", "identifiants", "credentials",
 ];
+
+/// Titres de documents sensibles cherchés dans le début du texte (une photo de carte
+/// d'identité lue par OCR, un bulletin de paie sans nom explicite…). Liste plus
+/// stricte que pour les noms : un article peut parler de « passeport » sans en être un.
+const CONTENT_TITLES: &[&str] = &[
+    "carte nationale d'identite", "national identity card", "titre de sejour", "residence permit",
+    "permis de conduire", "bulletin de salaire", "bulletin de paie", "fiche de paie",
+    "releve d'identite bancaire", "avis d'impot sur le revenu", "avis d'imposition",
+    "attestation de droits a l'assurance maladie", "attestation de securite sociale",
+];
+
+/// Début de texte examiné pour les titres sensibles.
+const HEAD_CHARS: usize = 1500;
+
+/// Bande MRZ d'un passeport (`P<FRA…`) ou d'une carte d'identité (`IDFRA…`, `I<FRA…`).
+fn has_mrz(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l: String = l.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+        let chevrons = l.chars().filter(|&c| c == '<').count();
+        (28..=46).contains(&l.len())
+            && chevrons >= 5
+            && l.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '<')
+            && (l.starts_with("P<") || l.starts_with("ID") || l.starts_with("I<") || l.starts_with("IR"))
+    })
+}
+
+/// Titre sensible ou bande MRZ dans le texte d'un document.
+pub fn content_marker(text: &str) -> Option<SensitiveReason> {
+    if has_mrz(text) {
+        return Some(SensitiveReason::IdDocument);
+    }
+    let head: String = text.chars().take(HEAD_CHARS).collect();
+    let norm: String = fold(&head).chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    let padded = format!(" {} ", norm.split_whitespace().collect::<Vec<_>>().join(" "));
+    CONTENT_TITLES.iter().find(|k| padded.contains(&format!(" {k} "))).map(|k| SensitiveReason::ContentKeyword(k.to_string()))
+}
 
 /// Cherche un mot-clé sensible dans un nom de fichier.
 pub fn keyword_in_name(file_name: &str) -> Option<String> {
@@ -195,7 +236,8 @@ pub fn assess(file_name: &str, text_excerpt: Option<&str>) -> Option<SensitiveRe
     if let Some(k) = keyword_in_name(file_name) {
         return Some(SensitiveReason::NameKeyword(k));
     }
-    text_excerpt.and_then(scan_text)
+    let text = text_excerpt?;
+    scan_text(text).or_else(|| content_marker(text))
 }
 
 #[cfg(test)]
@@ -240,6 +282,21 @@ mod tests {
         assert_eq!(scan_text("Carte 4539 5787 6362 1486 exp 12/28"), Some(SensitiveReason::PaymentCard));
         assert_eq!(scan_text("Commande 1234 5678 9012 3456"), None);
         assert_eq!(scan_text("Tél. 06 12 34 56 78, facture 2026-0042"), None);
+    }
+
+    #[test]
+    fn identity_documents_read_by_ocr() {
+        let passport = "PASSEPORT\nRÉPUBLIQUE FRANÇAISE\nP<FRADUPONT<<JEAN<<<<<<<<<<<<<<<<<<<<<<<<<<<\n12AB345678FRA9001011M3001017<<<<<<<<<<<<<<02";
+        assert_eq!(assess("IMG_20261011_0812.jpg", Some(passport)), Some(SensitiveReason::IdDocument));
+        let cni = "RÉPUBLIQUE FRANÇAISE\nCARTE NATIONALE D'IDENTITÉ\nNom : DUPONT";
+        assert_eq!(assess("WhatsApp Image 2026-10-11.jpeg", Some(cni)), Some(SensitiveReason::ContentKeyword("carte nationale d'identite".into())));
+        let paie = "ACME SAS\nBULLETIN DE PAIE\nPériode du 01/09/2026 au 30/09/2026";
+        assert!(matches!(assess("document.pdf", Some(paie)), Some(SensitiveReason::ContentKeyword(_))));
+        // Un article qui parle de passeports n'en est pas un.
+        let article = "Voyager au Japon : pensez à vérifier la validité de votre passeport avant le départ.";
+        assert_eq!(assess("guide-japon.pdf", Some(article)), None);
+        // Des chevrons dans un texte ordinaire ne font pas une bande MRZ.
+        assert_eq!(assess("code.txt", Some("Vec<Vec<String>> et HashMap<String, Vec<u8>>")), None);
     }
 
     #[test]

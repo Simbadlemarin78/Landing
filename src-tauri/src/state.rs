@@ -687,11 +687,14 @@ impl AppCore {
                     }
                     file.save(&self.rules_path());
                 }
-                let trail = trail_of(&self.index.read().unwrap(), &folder, false);
+                let (trail, label) = {
+                    let index = self.index.read().unwrap();
+                    (trail_of(&index, &folder, false), folder_label(&index, &folder))
+                };
                 let info = AutoFiled {
                     entry_id,
                     name: final_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    folder_label: folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    folder_label: label,
                     trail,
                     rule_id: rule.id.clone(),
                     rule_label: rule.label.clone(),
@@ -726,7 +729,7 @@ impl AppCore {
             label,
             ext,
             folder: folder.to_string_lossy().into_owned(),
-            folder_label: folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            folder_label: folder_label(&self.index.read().unwrap(), &folder),
             count: p.count,
         };
         crate::info!("règle proposée : {} → {}", key, folder.display());
@@ -762,7 +765,7 @@ pub fn trail_of(index: &FolderIndex, folder: &Path, include_self: bool) -> Strin
     let mut parts: Vec<String> = Vec::new();
     match root {
         Some(r) => {
-            parts.push(r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.path.display().to_string()));
+            parts.push(root_label(r));
             if let Ok(rel) = folder.strip_prefix(&r.path) {
                 parts.extend(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
             }
@@ -781,6 +784,32 @@ pub fn trail_of(index: &FolderIndex, folder: &Path, include_self: bool) -> Strin
         return String::new();
     }
     parts.join(" › ")
+}
+
+/// Nom affiché d'un dossier : celui de l'Explorateur pour une racine (« Bureau »),
+/// son nom sinon.
+pub fn folder_label(index: &FolderIndex, path: &Path) -> String {
+    if let Some(r) = index.roots.iter().find(|r| fsops::same_path(&r.path, path)) {
+        return root_label(r);
+    }
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// Nom d'une racine tel que l'Explorateur l'affiche : « Bureau », pas « Desktop ».
+pub fn root_label(r: &Root) -> String {
+    let fr = crate::lang() == "fr";
+    let named = |fr_name: &str, en_name: &str| if fr { fr_name.to_string() } else { en_name.to_string() };
+    let folder = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.path.display().to_string());
+    // Seulement si le dossier porte son nom standard (sinon c'est un choix de l'utilisateur).
+    let standard = |n: &str| folder.eq_ignore_ascii_case(n);
+    match r.role {
+        RootRole::Desktop if standard("Desktop") => named("Bureau", "Desktop"),
+        RootRole::Pictures if standard("Pictures") => named("Images", "Pictures"),
+        RootRole::Videos if standard("Videos") => named("Vidéos", "Videos"),
+        RootRole::Music if standard("Music") => named("Musique", "Music"),
+        RootRole::Documents if standard("Documents") => named("Documents", "Documents"),
+        _ => folder,
+    }
 }
 
 /// Contexte de nommage : site, titre déclaré, titre déduit du texte, mots-clés.
@@ -866,7 +895,7 @@ pub fn original_words(stem: &str) -> HashMap<String, String> {
 fn folder_choice(index: &FolderIndex, path: &Path, reasons: &[Reason], words: &HashMap<String, String>) -> FolderChoice {
     FolderChoice {
         path: path.to_string_lossy().into_owned(),
-        label: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+        label: folder_label(index, path),
         trail: trail_of(index, path, false),
         reasons: reasons
             .iter()

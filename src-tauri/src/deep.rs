@@ -87,6 +87,11 @@ pub fn start(core: Core) {
         .ok();
 }
 
+/// Recharge les signatures connues (après réactivation dans les réglages).
+pub fn reload_signatures(core: Core) {
+    std::thread::spawn(move || warm(&core));
+}
+
 /// Signatures des dossiers à partir du cache seul (aucune lecture de fichier).
 fn warm(core: &Core) {
     let t = Instant::now();

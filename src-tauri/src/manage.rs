@@ -129,6 +129,10 @@ pub struct RuleView {
 
 fn rule_view(core: &AppCore, r: &RuleRecord) -> RuleView {
     let folder = PathBuf::from(&r.folder);
+    let (folder_label, trail) = {
+        let index = core.index.read().unwrap();
+        (crate::state::folder_label(&index, &folder), trail_of(&index, &folder, false))
+    };
     let ext = match Trigger::from_key(&r.trigger) {
         Some(Trigger::NameWord { ext, .. }) => Some(ext),
         _ => None,
@@ -138,8 +142,8 @@ fn rule_view(core: &AppCore, r: &RuleRecord) -> RuleView {
         kind: rule_kind(&r.trigger).to_string(),
         label: r.label.clone(),
         ext,
-        folder_label: folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.folder.clone()),
-        trail: trail_of(&core.index.read().unwrap(), &folder, false),
+        folder_label,
+        trail,
         folder: r.folder.clone(),
         enabled: r.enabled,
         applied: r.applied,
@@ -271,7 +275,7 @@ fn settings_view(app: &AppHandle, core: &AppCore) -> SettingsView {
         .iter()
         .map(|r| RootView {
             path: r.path.to_string_lossy().into_owned(),
-            label: r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.path.display().to_string()),
+            label: crate::state::root_label(r),
             role: format!("{:?}", r.role).to_lowercase(),
             custom: s.extra_roots.iter().any(|x| fsops::same_path(&PathBuf::from(x), &r.path)),
         })
@@ -333,6 +337,15 @@ pub fn update_settings(app: AppHandle, core: State<'_, Core>, patch: SettingsPat
         s.save(&core.settings_path());
         s.language.clone()
     };
+    if let Some(v) = patch.read_folder_contents {
+        // Désactivé : on oublie tout de suite ce qu'on savait du contenu des dossiers.
+        // Réactivé : on recharge les signatures connues sans attendre la prochaine passe.
+        if v {
+            crate::deep::reload_signatures(core.inner().clone());
+        } else {
+            *core.content_index.write().unwrap() = Default::default();
+        }
+    }
     if let Some(on) = patch.autostart {
         let al = app.autolaunch();
         let r = if on { al.enable() } else { al.disable() };
@@ -372,6 +385,14 @@ pub async fn add_root(app: AppHandle, core: State<'_, Core>) -> CmdResult<Settin
     if let Some(r) = roots.iter().find(|r| fsops::is_inside(&path, &r.path)) {
         let name = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         return Err(if fr() { format!("Ce dossier fait déjà partie de « {name} ».") } else { format!("This folder is already part of “{name}”.") });
+    }
+    if let Some(r) = roots.iter().find(|r| fsops::is_inside(&r.path, &path)) {
+        let name = r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Err(if fr() {
+            format!("Ce dossier contient déjà « {name} » : choisis un dossier plus précis.")
+        } else {
+            format!("This folder already contains “{name}”: pick a more specific one.")
+        });
     }
     {
         let mut s = core.settings.lock().unwrap();

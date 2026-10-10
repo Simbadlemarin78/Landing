@@ -657,6 +657,7 @@ body.history { min-height: 100vh; }
 .root-text span { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .root .tag { font-size: 12px; color: var(--muted); padding: 2px 8px; border-radius: 999px; background: var(--surface-2); }
 .version { margin: 28px 0 0; font-size: 12px; color: var(--faint); }
+.settings-error { max-width: 720px; margin: 18px 0 12px; }
 
 @media (max-width: 680px) {
   .stats { grid-template-columns: 1fr 1fr; }
