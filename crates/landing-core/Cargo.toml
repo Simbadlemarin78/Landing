@@ -1,0 +1,11 @@
+[package]
+name = "landing-core"
+version = "0.1.0"
+edition = "2021"
+description = "Logique métier de Landing : analyse des téléchargements, moteur de suggestions de dossiers, noms de fichiers, détection des fichiers sensibles, déplacements sûrs."
+license = "UNLICENSED"
+publish = false
+
+# Volontairement sans dépendance : ce crate doit compiler et se tester partout
+# (Windows, macOS, Linux, CI) en quelques secondes.
+[dependencies]

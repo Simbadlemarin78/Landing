@@ -1,0 +1,161 @@
+// @ts-check
+// Textes de l'interface, en français et en anglais.
+
+const fr = {
+  arrivedOne: "Nouveau téléchargement",
+  arrivedMany: (n) => `${n} fichiers arrivés`,
+  waitingMany: (n) => `${n} fichiers à ranger`,
+  fileAll: "Tout ranger",
+  fileAllHint: "Chaque fichier va dans sa première proposition",
+  destination: "Ranger dans",
+  newFolder: (name, where) => `Nouveau dossier « ${name} »${where ? ` dans ${where}` : ""}`,
+  newFolderShort: "Nouveau dossier",
+  browse: "Choisir un autre dossier…",
+  chosen: "Dossier choisi",
+  name: "Nom",
+  file: "Ranger",
+  fileAndOpen: "Ranger et ouvrir",
+  later: "Plus tard",
+  leave: "Laisser ici",
+  close: "Plus tard",
+  extract: "Extraire le contenu (l'archive part à la corbeille)",
+  extractInto: "Nom du dossier",
+  install: "Lancer l'installation",
+  trash: "Mettre à la corbeille",
+  installerNote: "Un installeur sert rarement deux fois. Lance-le puis mets-le à la corbeille, ou range-le.",
+  duplicate: "Tu as déjà ce fichier",
+  showIt: "Afficher",
+  sensitive: "Document sensible : il est nommé sans IA, rien n'a quitté ton PC.",
+  waiting: "Le fichier est ouvert dans une autre application. Il sera rangé dès qu'il sera libéré.",
+  lockedFailed: "Le fichier est resté ouvert dans une autre application. Ferme-la, puis réessaie.",
+  error: "Rangement impossible",
+  filed: "Rangé",
+  filedIn: (where) => `dans ${where}`,
+  undo: "Annuler",
+  undone: "Annulé : le fichier est de retour dans Téléchargements.",
+  reasons: {
+    same_page: (d, n) => (n > 1 ? `Même page de ${d} : ${n} fichiers rangés ici` : `Même page de ${d} que ton dernier fichier rangé ici`),
+    same_source: (d, n) => (n > 1 ? `Même site : ${n} fichiers de ${d} rangés ici` : `Même site que le fichier de ${d} rangé ici`),
+    similar_file: (d) => `Déjà ici : ${d}`,
+    content_match: (d) => `Le document parle de ${d}`,
+    similar_content: (d) => `Contenu proche de tes documents ici : ${d}`,
+    past_choices: () => "Tu y as rangé des fichiers semblables",
+    similar_name: (d) => `Mots en commun : ${d}`,
+    same_type: () => "Adapté à ce type de fichier",
+    frequent: () => "Dossier que tu utilises souvent",
+    default: () => "Proposition par défaut",
+  },
+  reading: "lecture du document…",
+  welcomeTitle: "Landing est prêt",
+  welcomeBody:
+    "Dès qu'un téléchargement se termine, cette fenêtre te propose où le ranger et comment le nommer. Un clic, et ton dossier Téléchargements reste vide.",
+  welcomeTray: "Landing vit dans la zone de notification, en bas à droite de la barre des tâches.",
+  welcomeTry: "Essayer sur mes 5 derniers fichiers",
+  welcomeLater: "Attendre le prochain",
+  nothingToTry: "Ton dossier Téléchargements est déjà vide.",
+  size: (bytes) => formatSize(bytes, "fr"),
+  // Historique
+  historyTitle: "Où sont partis tes fichiers",
+  search: "Rechercher un fichier, un dossier ou un site",
+  today: "Aujourd'hui",
+  yesterday: "Hier",
+  was: (name) => `Était : ${name}`,
+  trashed: "Mis à la corbeille",
+  extracted: "Archive extraite",
+  open: "Ouvrir",
+  show: "Afficher dans l'Explorateur",
+  undoTitle: "Remettre dans Téléchargements",
+  undoneTag: "Annulé",
+  missing: "Déplacé depuis",
+  emptyTitle: "Rien n'est encore rangé",
+  emptyBody: "Chaque fichier que tu ranges apparaîtra ici, avec son ancien nom et son nouvel emplacement.",
+  noResult: (q) => `Aucun fichier ne correspond à « ${q} ».`,
+};
+
+const en = {
+  arrivedOne: "New download",
+  arrivedMany: (n) => `${n} files arrived`,
+  waitingMany: (n) => `${n} files to file`,
+  fileAll: "File all",
+  fileAllHint: "Each file goes to its first suggestion",
+  destination: "File in",
+  newFolder: (name, where) => `New folder “${name}”${where ? ` in ${where}` : ""}`,
+  newFolderShort: "New folder",
+  browse: "Choose another folder…",
+  chosen: "Chosen folder",
+  name: "Name",
+  file: "File it",
+  fileAndOpen: "File and open",
+  later: "Later",
+  leave: "Leave here",
+  close: "Later",
+  extract: "Extract contents (the archive goes to the Recycle Bin)",
+  extractInto: "Folder name",
+  install: "Run installer",
+  trash: "Move to Recycle Bin",
+  installerNote: "Installers are rarely needed twice. Run it, then recycle it — or file it.",
+  duplicate: "You already have this file",
+  showIt: "Show",
+  sensitive: "Sensitive document: named without AI, nothing left your PC.",
+  waiting: "The file is open in another app. It will be filed as soon as it's released.",
+  lockedFailed: "The file stayed open in another app. Close it, then try again.",
+  error: "Couldn't file this",
+  filed: "Filed",
+  filedIn: (where) => `in ${where}`,
+  undo: "Undo",
+  undone: "Undone: the file is back in Downloads.",
+  reasons: {
+    same_page: (d, n) => (n > 1 ? `Same page on ${d}: ${n} files filed here` : `Same page on ${d} as your last file here`),
+    same_source: (d, n) => (n > 1 ? `Same site: ${n} files from ${d} filed here` : `Same site as the ${d} file filed here`),
+    similar_file: (d) => `Already here: ${d}`,
+    content_match: (d) => `The document is about ${d}`,
+    similar_content: (d) => `Close to your documents here: ${d}`,
+    past_choices: () => "You filed similar files here",
+    similar_name: (d) => `Shared words: ${d}`,
+    same_type: () => "Suits this kind of file",
+    frequent: () => "A folder you use often",
+    default: () => "Default suggestion",
+  },
+  reading: "reading the document…",
+  welcomeTitle: "Landing is ready",
+  welcomeBody:
+    "When a download finishes, this window suggests where to file it and what to call it. One click, and your Downloads folder stays empty.",
+  welcomeTray: "Landing lives in the notification area, at the bottom right of the taskbar.",
+  welcomeTry: "Try it on my last 5 downloads",
+  welcomeLater: "Wait for the next one",
+  nothingToTry: "Your Downloads folder is already empty.",
+  size: (bytes) => formatSize(bytes, "en"),
+  historyTitle: "Where your files went",
+  search: "Search a file, folder or site",
+  today: "Today",
+  yesterday: "Yesterday",
+  was: (name) => `Was: ${name}`,
+  trashed: "Moved to Recycle Bin",
+  extracted: "Archive extracted",
+  open: "Open",
+  show: "Show in Explorer",
+  undoTitle: "Put back in Downloads",
+  undoneTag: "Undone",
+  missing: "Moved since",
+  emptyTitle: "Nothing filed yet",
+  emptyBody: "Every file you file will show up here, with its old name and its new home.",
+  noResult: (q) => `No file matches “${q}”.`,
+};
+
+/** @param {number} bytes @param {string} lang */
+function formatSize(bytes, lang) {
+  const units = lang === "fr" ? ["o", "Ko", "Mo", "Go"] : ["B", "KB", "MB", "GB"];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  const n = i === 0 ? String(v) : v.toLocaleString(lang, { maximumFractionDigits: v < 10 ? 1 : 0 });
+  return `${n} ${units[i]}`;
+}
+
+/** @param {string} lang */
+export function texts(lang) {
+  return lang === "fr" ? fr : en;
+}

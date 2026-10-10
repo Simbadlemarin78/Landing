@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Fenêtres de Landing : accès aux événements et aux commandes de l'application uniquement.",
+  "windows": ["popup", "history", "welcome"],
+  "permissions": ["core:default"]
+}

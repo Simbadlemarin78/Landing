@@ -1,0 +1,1020 @@
+//! Moteur de suggestion de dossiers, 100 % local.
+//!
+//! Pour chaque dossier candidat, on additionne des indices indépendants :
+//!
+//! | Indice                      | Source                                                        | Poids |
+//! |-----------------------------|---------------------------------------------------------------|-------|
+//! | Même source                 | historique : fichiers de cette page / ce site rangés ici      | 6,0   |
+//! | Contenu des dossiers        | le texte du fichier ressemble aux documents du dossier        | 4,0   |
+//! | Choix passés (nom)          | historique : fichiers aux noms proches rangés ici             | 3,0   |
+//! | Ressemblance du nom         | nom du dossier, de ses parents, noms de ses fichiers          | 3,0   |
+//! | Contenu ↔ dossier           | les mots du texte apparaissent dans le nom du dossier         | 3,0   |
+//! | Choix passés (contenu)      | historique : fichiers au contenu proche rangés ici            | 2,5   |
+//! | Type de fichier             | « Photos » pour une image, dossier plein de PDF…               | 0,9   |
+//! | Extension (historique)      | les .xlsx vont souvent ici                                    | 0,8   |
+//! | Usage                       | dossier choisi souvent / récemment                            | ≤ 0,9 |
+//!
+//! La source pèse le plus : un seul rangement depuis une page suffit pour que le
+//! prochain fichier de cette page propose le même dossier en premier. Les mots rares
+//! pèsent plus que les mots courants (pondération IDF). Chaque suggestion garde ses
+//! raisons, affichées à l'utilisateur.
+//!
+//! Aucun appel réseau : c'est instantané, gratuit, et ni l'arborescence ni le contenu
+//! des fichiers ne quittent le PC.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::kind::FileKind;
+use crate::naming::split_name;
+use crate::scan::{path_key, FolderIndex, FolderInfo, RootRole};
+use crate::text::{stem, stems, Keyword};
+use crate::zone::{brand_of, source_keys_for_host};
+
+const W_SOURCE: f32 = 6.0;
+const W_DEEP: f32 = 4.0;
+const W_LEARNED_STEMS: f32 = 3.0;
+const W_LEXICAL: f32 = 3.0;
+const W_CONTENT_LABELS: f32 = 3.0;
+const W_LEARNED_CONTENT: f32 = 2.5;
+const W_KIND: f32 = 0.9;
+const W_LEARNED_EXT: f32 = 0.8;
+const W_FREQUENCY: f32 = 0.5;
+const W_RECENCY: f32 = 0.4;
+const W_ACTIVITY: f32 = 0.2;
+
+/// Messageries, transferts et stockages en ligne : tout y transite, quel que soit
+/// le sujet. La source ne dit presque rien du dossier, on la compte peu.
+const CARRIER_HOSTS: &[&str] = &[
+    "mail.google.com", "mail.yahoo.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com",
+    "mail.proton.me", "webmail", "web.whatsapp.com", "web.telegram.org", "messenger.com", "discord.com",
+    "cdn.discordapp.com", "media.discordapp.net", "teams.microsoft.com", "slack.com", "files.slack.com",
+    "drive.google.com", "drive.usercontent.google.com", "docs.google.com", "onedrive.live.com",
+    "1drv.ms", "dropbox.com", "dl.dropboxusercontent.com", "wetransfer.com", "we.tl", "icloud.com",
+    "mail.ovh.net", "webmail.free.fr", "mail.orange.fr", "mail.sfr.fr", "laposte.net",
+];
+const CARRIER_DOMAINS: &[&str] = &["google.com", "yahoo.com", "live.com", "office.com", "office365.com", "googleusercontent.com", "whatsapp.com", "discordapp.com", "dropboxusercontent.com"];
+
+fn is_carrier(key: &str) -> bool {
+    let value = key.split_once(':').map(|(_, v)| v).unwrap_or(key);
+    let host = value.split('/').next().unwrap_or(value);
+    if key.starts_with("domain:") {
+        return CARRIER_DOMAINS.contains(&host);
+    }
+    CARRIER_HOSTS.iter().any(|c| host == *c || host.ends_with(&format!(".{c}")) || host.starts_with("webmail."))
+}
+
+/// Poids d'une source selon sa précision (et presque rien pour une messagerie).
+fn source_level_weight(key: &str) -> f32 {
+    let level = if key.starts_with("page:") {
+        1.0
+    } else if key.starts_with("host:") {
+        0.85
+    } else {
+        0.6
+    };
+    if is_carrier(key) {
+        level * 0.3
+    } else {
+        level
+    }
+}
+
+/// Mots-clés du contenu pris en compte (les plus fréquents).
+const CONTENT_TERMS: usize = 15;
+/// En dessous de ce niveau d'indices, un dossier n'est pas proposé (sauf comme repli).
+const MIN_EVIDENCE: f32 = 0.35;
+/// Au-dessus, le moteur est sûr de sa première proposition.
+pub const CONFIDENT_EVIDENCE: f32 = 1.2;
+/// En dessous, on propose aussi de créer un nouveau dossier.
+const NEW_FOLDER_BELOW: f32 = 0.9;
+
+/// Ce que l'on sait du fichier à ranger.
+#[derive(Debug, Clone)]
+pub struct FileSignals {
+    /// Racines des mots du nom du fichier.
+    pub stems: Vec<String>,
+    pub ext: String,
+    pub kind: FileKind,
+    /// Clés de source (`page:…`, `host:…`, `domain:…`).
+    pub sources: Vec<String>,
+    /// Site d'origine, pour l'affichage et la marque (`factures.edf.fr`).
+    pub host: Option<String>,
+    /// Mots-clés du contenu du fichier (vide si illisible ou pas encore lu).
+    pub content: Vec<Keyword>,
+}
+
+impl FileSignals {
+    pub fn new(file_name: &str, host: Option<&str>) -> FileSignals {
+        let (stem_part, ext) = split_name(file_name);
+        FileSignals {
+            stems: stems(&stem_part),
+            kind: FileKind::from_ext(&ext),
+            ext: ext.to_lowercase(),
+            sources: host.map(source_keys_for_host).unwrap_or_default(),
+            host: host.map(|h| h.to_string()),
+            content: Vec::new(),
+        }
+    }
+
+    pub fn with_sources(mut self, sources: Vec<String>) -> FileSignals {
+        if !sources.is_empty() {
+            self.sources = sources;
+        }
+        self
+    }
+
+    pub fn with_content(mut self, content: Vec<Keyword>) -> FileSignals {
+        self.content = content;
+        self
+    }
+}
+
+/// Un rangement passé, tel que le moteur l'apprend.
+#[derive(Debug, Clone)]
+pub struct LearnEvent {
+    pub folder: PathBuf,
+    pub sources: Vec<String>,
+    pub ext: String,
+    pub stems: Vec<String>,
+    /// Racines des principaux mots du contenu.
+    pub content: Vec<String>,
+    pub ts_secs: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Usage {
+    count: u32,
+    last_secs: u64,
+}
+
+type Counter = HashMap<String, f32>;
+
+/// Ce que le moteur a appris des choix de l'utilisateur.
+#[derive(Debug, Clone, Default)]
+pub struct Learned {
+    by_source: HashMap<String, Counter>,
+    by_ext: HashMap<String, Counter>,
+    by_stem: HashMap<String, Counter>,
+    by_content: HashMap<String, Counter>,
+    usage: HashMap<String, Usage>,
+    paths: HashMap<String, PathBuf>,
+}
+
+impl Learned {
+    pub fn from_events<'a>(events: impl IntoIterator<Item = &'a LearnEvent>) -> Learned {
+        let mut l = Learned::default();
+        for e in events {
+            l.add(e);
+        }
+        l
+    }
+
+    pub fn add(&mut self, e: &LearnEvent) {
+        let key = path_key(&e.folder);
+        self.paths.insert(key.clone(), e.folder.clone());
+        let bump = |map: &mut HashMap<String, Counter>, k: &str| {
+            *map.entry(k.to_string()).or_default().entry(key.clone()).or_insert(0.0) += 1.0;
+        };
+        for s in &e.sources {
+            bump(&mut self.by_source, s);
+        }
+        if !e.ext.is_empty() {
+            bump(&mut self.by_ext, &e.ext.to_lowercase());
+        }
+        for s in &e.stems {
+            bump(&mut self.by_stem, s);
+        }
+        for s in &e.content {
+            bump(&mut self.by_content, s);
+        }
+        let u = self.usage.entry(key).or_default();
+        u.count += 1;
+        u.last_secs = u.last_secs.max(e.ts_secs);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.usage.is_empty()
+    }
+
+    /// Probabilité apprise « ce dossier sachant cet indice », atténuée quand on a peu
+    /// d'exemples (1 exemple → ×0,67 ; 3 → ×0,86).
+    fn prob(counter: Option<&Counter>, folder_key: &str) -> f32 {
+        let Some(c) = counter else { return 0.0 };
+        let total: f32 = c.values().sum();
+        if total <= 0.0 {
+            return 0.0;
+        }
+        let n = c.get(folder_key).copied().unwrap_or(0.0);
+        (n / total) * (total / (total + 0.5))
+    }
+
+    /// Nombre de fichiers de cette source rangés dans ce dossier.
+    pub fn source_count(&self, source: &str, folder: &Path) -> u32 {
+        self.by_source.get(source).and_then(|c| c.get(&path_key(folder))).copied().unwrap_or(0.0) as u32
+    }
+}
+
+/// Signature de contenu de chaque dossier : mots-clés des documents qu'il contient.
+#[derive(Debug, Clone, Default)]
+pub struct ContentIndex {
+    folders: HashMap<String, Vec<(String, f32)>>,
+    df: HashMap<String, u32>,
+}
+
+impl ContentIndex {
+    /// Remplace la signature d'un dossier (mots-clés pondérés de ses documents).
+    pub fn set_folder(&mut self, folder: &Path, keywords: Vec<(String, f32)>) {
+        let key = path_key(folder);
+        if let Some(old) = self.folders.remove(&key) {
+            for (s, _) in old {
+                if let Some(d) = self.df.get_mut(&s) {
+                    *d = d.saturating_sub(1);
+                }
+            }
+        }
+        if keywords.is_empty() {
+            return;
+        }
+        for (s, _) in &keywords {
+            *self.df.entry(s.clone()).or_insert(0) += 1;
+        }
+        self.folders.insert(key, keywords);
+    }
+
+    /// Mélange les mots-clés d'un nouveau document dans la signature d'un dossier
+    /// (`share` : part du nouveau document, par exemple 0,25).
+    pub fn blend(&mut self, folder: &Path, keywords: &[(String, f32)], share: f32) {
+        if keywords.is_empty() {
+            return;
+        }
+        let key = path_key(folder);
+        let mut merged: HashMap<String, f32> = HashMap::new();
+        let old_share = if self.folders.contains_key(&key) { 1.0 - share } else { 0.0 };
+        if let Some(old) = self.folders.get(&key) {
+            for (s, w) in old {
+                *merged.entry(s.clone()).or_insert(0.0) += w * old_share;
+            }
+        }
+        let new_share = if old_share == 0.0 { 1.0 } else { share };
+        for (s, w) in keywords {
+            *merged.entry(s.clone()).or_insert(0.0) += w * new_share;
+        }
+        self.set_folder(folder, top_terms(merged, SIGNATURE_TERMS));
+    }
+
+    pub fn len(&self) -> usize {
+        self.folders.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty()
+    }
+
+    fn idf(&self, s: &str) -> f32 {
+        let n = self.folders.len().max(1) as f32;
+        let d = self.df.get(s).copied().unwrap_or(0) as f32;
+        ((n + 1.0) / (d + 0.5)).ln().max(0.05)
+    }
+
+    /// Similarité cosinus (pondérée IDF) entre le contenu d'un fichier et un dossier,
+    /// avec les mots partagés les plus parlants.
+    fn similarity(&self, folder_key: &str, content: &[Keyword]) -> (f32, Vec<String>) {
+        let Some(sig) = self.folders.get(folder_key) else { return (0.0, Vec::new()) };
+        if content.is_empty() {
+            return (0.0, Vec::new());
+        }
+        let folder: HashMap<&str, f32> = sig.iter().map(|(s, w)| (s.as_str(), w * self.idf(s))).collect();
+        let mut dot = 0.0;
+        let mut nu = 0.0;
+        let mut shared: Vec<(f32, String)> = Vec::new();
+        for k in content.iter().take(CONTENT_TERMS * 2) {
+            let u = k.weight * self.idf(&k.stem);
+            nu += u * u;
+            if let Some(v) = folder.get(k.stem.as_str()) {
+                dot += u * v;
+                shared.push((u * v, k.word.clone()));
+            }
+        }
+        let nv: f32 = folder.values().map(|v| v * v).sum();
+        if dot <= 0.0 || nu <= 0.0 || nv <= 0.0 {
+            return (0.0, Vec::new());
+        }
+        shared.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        (dot / (nu.sqrt() * nv.sqrt()), shared.into_iter().take(3).map(|(_, w)| w).collect())
+    }
+}
+
+/// Nombre de mots gardés dans la signature de contenu d'un dossier.
+pub const SIGNATURE_TERMS: usize = 40;
+
+/// Garde les `n` termes les plus lourds, normalisés à 1 pour le premier.
+pub fn top_terms(weights: HashMap<String, f32>, n: usize) -> Vec<(String, f32)> {
+    let mut v: Vec<(String, f32)> = weights.into_iter().filter(|(_, w)| *w > 0.0).collect();
+    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(n);
+    if let Some(max) = v.first().map(|x| x.1) {
+        for x in &mut v {
+            x.1 /= max;
+        }
+    }
+    v
+}
+
+/// Signature d'un dossier à partir des mots-clés de plusieurs de ses documents.
+pub fn folder_signature(docs: &[Vec<(String, f32)>]) -> Vec<(String, f32)> {
+    let mut sum: HashMap<String, f32> = HashMap::new();
+    for d in docs {
+        for (s, w) in d {
+            *sum.entry(s.clone()).or_insert(0.0) += w;
+        }
+    }
+    top_terms(sum, SIGNATURE_TERMS)
+}
+
+/// Pourquoi un dossier est proposé (affiché dans l'interface).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reason {
+    /// Des fichiers de la même source y ont déjà été rangés.
+    SameSource { host: String, count: u32, same_page: bool },
+    /// Un fichier au nom proche s'y trouve déjà.
+    SimilarFile(String),
+    /// Mots en commun avec le nom du dossier ou de ses parents (racines).
+    SimilarName(Vec<String>),
+    /// Mots du contenu présents dans le nom du dossier ou de ses fichiers.
+    ContentMatch(Vec<String>),
+    /// Contenu proche des documents du dossier.
+    SimilarContent(Vec<String>),
+    /// Des fichiers semblables y ont déjà été rangés.
+    PastChoices,
+    /// Dossier adapté à ce type de fichier.
+    SameType,
+    /// Dossier souvent utilisé.
+    Frequent,
+    /// Proposition par défaut (aucun indice fort).
+    Default,
+}
+
+impl Reason {
+    pub fn id(&self) -> &'static str {
+        match self {
+            Reason::SameSource { .. } => "same_source",
+            Reason::SimilarFile(_) => "similar_file",
+            Reason::SimilarName(_) => "similar_name",
+            Reason::ContentMatch(_) => "content_match",
+            Reason::SimilarContent(_) => "similar_content",
+            Reason::PastChoices => "past_choices",
+            Reason::SameType => "same_type",
+            Reason::Frequent => "frequent",
+            Reason::Default => "default",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Suggestion {
+    pub path: PathBuf,
+    /// Score total (tri).
+    pub score: f32,
+    /// Part du score venant de vrais indices (hors activité et usage) : sert au seuil de confiance.
+    pub evidence: f32,
+    /// Raisons, de la plus parlante à la moins parlante.
+    pub reasons: Vec<Reason>,
+    /// Détail du score, indice par indice (diagnostic).
+    pub parts: Vec<(&'static str, f32)>,
+}
+
+/// Proposition de dossier à créer quand rien d'existant ne convient.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewFolder {
+    pub parent: PathBuf,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Suggestions {
+    pub folders: Vec<Suggestion>,
+    pub new_folder: Option<NewFolder>,
+    pub confident: bool,
+}
+
+/// Affinité entre un type de fichier et un dossier (« Photos » pour une image).
+fn kind_affinity(kind: FileKind, f: &FolderInfo) -> f32 {
+    let words = kind.affinity_words();
+    if words.is_empty() {
+        return 0.0;
+    }
+    let hit = f.name_stems.iter().chain(f.ancestor_stems.iter()).any(|s| words.iter().any(|w| stem(w) == *s));
+    if hit {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// Part des fichiers du dossier qui ont la même extension, fiable à partir de quelques fichiers.
+fn ext_share(ext: &str, f: &FolderInfo) -> f32 {
+    let total: u32 = f.ext_counts.values().sum();
+    if total == 0 || ext.is_empty() {
+        return 0.0;
+    }
+    let n = f.ext_counts.get(ext).copied().unwrap_or(0) as f32;
+    (n / total as f32) * (total as f32 / 4.0).min(1.0)
+}
+
+fn prefix_match(a: &str, b: &str) -> bool {
+    a.len() >= 4 && b.len() >= 4 && (a.starts_with(b) || b.starts_with(a))
+}
+
+/// Correspondance d'un mot avec le nom du dossier ou de ses parents (0 à 1).
+fn label_strength(s: &str, f: &FolderInfo) -> f32 {
+    if f.name_stems.iter().any(|n| n == s) {
+        1.0
+    } else if f.name_stems.iter().any(|n| prefix_match(n, s)) {
+        0.75
+    } else if f.ancestor_stems.iter().any(|n| n == s) {
+        0.55
+    } else if f.ancestor_stems.iter().any(|n| prefix_match(n, s)) {
+        0.4
+    } else {
+        0.0
+    }
+}
+
+/// Correspondance d'un mot avec les noms des fichiers du dossier (0 à 0,7).
+fn files_strength(s: &str, f: &FolderInfo) -> f32 {
+    let sampled = f.content.values().copied().max().unwrap_or(0).max(1).max(f.file_count.min(80));
+    match f.content.get(s) {
+        Some(&c) => 0.25 + 0.45 * ((c as f32 / sampled as f32) * 2.0).min(1.0),
+        None => 0.0,
+    }
+}
+
+/// Ressemblance lexicale entre des mots (pondérés) et un dossier.
+/// Renvoie (score global, part due au nom du dossier, part due à ses fichiers, mots trouvés).
+fn lexical(index: &FolderIndex, terms: &[(String, f32)], f: &FolderInfo) -> (f32, f32, f32, Vec<String>) {
+    let (mut num, mut den, mut label_num, mut files_num) = (0.0, 0.0, 0.0, 0.0);
+    let mut matched = Vec::new();
+    for (s, w) in terms {
+        let weight = w * index.idf_of(s);
+        let l = label_strength(s, f);
+        let fl = files_strength(s, f);
+        num += weight * l.max(fl);
+        label_num += weight * l;
+        files_num += weight * fl;
+        den += weight;
+        if l.max(fl) >= 0.4 {
+            matched.push(s.clone());
+        }
+    }
+    if den <= 0.0 {
+        return (0.0, 0.0, 0.0, matched);
+    }
+    (num / den, label_num / den, files_num / den, matched)
+}
+
+/// Fichier du dossier dont le nom ressemble le plus à celui du fichier à ranger.
+fn similar_file(index: &FolderIndex, sig: &FileSignals, f: &FolderInfo) -> Option<String> {
+    let mut best: Option<(f32, &String)> = None;
+    for name in &f.recent_names {
+        let (st, _) = split_name(name);
+        let shared: f32 = stems(&st).iter().filter(|s| sig.stems.contains(s)).map(|s| index.idf_of(s)).sum();
+        if shared > best.map(|b| b.0).unwrap_or(0.0) {
+            best = Some((shared, name));
+        }
+    }
+    best.filter(|(w, _)| *w >= 1.0).map(|(_, n)| n.clone())
+}
+
+fn learned_terms(index: &FolderIndex, map: &HashMap<String, Counter>, terms: &[(String, f32)], key: &str) -> f32 {
+    let (mut num, mut den) = (0.0, 0.0);
+    for (s, w) in terms {
+        let weight = w * index.idf_of(s);
+        num += weight * Learned::prob(map.get(s), key);
+        den += weight;
+    }
+    if den > 0.0 {
+        num / den
+    } else {
+        0.0
+    }
+}
+
+/// Meilleure correspondance de source (page > site > domaine) et le nombre de fichiers concernés.
+fn source_score(learned: &Learned, sig: &FileSignals, key: &str) -> (f32, u32, bool) {
+    let mut best = (0.0f32, 0u32, false);
+    for s in &sig.sources {
+        let p = Learned::prob(learned.by_source.get(s), key) * source_level_weight(s);
+        if p > best.0 {
+            let count = learned.by_source.get(s).and_then(|c| c.get(key)).copied().unwrap_or(0.0) as u32;
+            best = (p, count, s.starts_with("page:"));
+        }
+    }
+    best
+}
+
+/// Note un dossier. `info` est absent pour un dossier connu uniquement par l'historique
+/// (hors des racines indexées, choisi via « Parcourir »).
+fn score_folder(
+    index: &FolderIndex,
+    learned: &Learned,
+    content_index: &ContentIndex,
+    sig: &FileSignals,
+    path: &Path,
+    info: Option<&FolderInfo>,
+    now_secs: u64,
+) -> Suggestion {
+    let key = path_key(path);
+    let name_terms: Vec<(String, f32)> = sig.stems.iter().map(|s| (s.clone(), 1.0)).collect();
+    let content_terms: Vec<(String, f32)> = sig.content.iter().take(CONTENT_TERMS).map(|k| (k.stem.clone(), k.weight)).collect();
+    let word_of = |s: &str| sig.content.iter().find(|k| k.stem == s).map(|k| k.word.clone()).unwrap_or_else(|| s.to_string());
+    let mut reasons = Vec::new();
+
+    // 1. Même source
+    let (source, source_n, same_page) = source_score(learned, sig, &key);
+    if source > 0.25 && source_n > 0 {
+        reasons.push(Reason::SameSource {
+            host: sig.host.clone().unwrap_or_default(),
+            count: source_n,
+            same_page,
+        });
+    }
+
+    // 2. Nom du fichier ↔ dossier
+    let (lex, lex_label, lex_files, matched) = match info {
+        Some(f) => lexical(index, &name_terms, f),
+        None => (0.0, 0.0, 0.0, Vec::new()),
+    };
+    if lex > 0.15 && !matched.is_empty() {
+        let example = info.and_then(|f| similar_file(index, sig, f));
+        match example {
+            Some(name) if lex_files >= 0.35 && lex_files >= lex_label * 0.6 => reasons.push(Reason::SimilarFile(name)),
+            _ => reasons.push(Reason::SimilarName(matched)),
+        }
+    }
+
+    // 3. Contenu ↔ nom du dossier et de ses fichiers
+    let (content_labels, content_matched) = match info {
+        Some(f) if !content_terms.is_empty() => {
+            let (c, _, _, m) = lexical(index, &content_terms, f);
+            // Un mot isolé en commun ne suffit pas : seuil, puis racine pour valoriser les vrais recoupements.
+            ((c - 0.04).max(0.0).sqrt().min(1.0), m)
+        }
+        _ => (0.0, Vec::new()),
+    };
+    if content_labels > 0.3 && !content_matched.is_empty() {
+        reasons.push(Reason::ContentMatch(content_matched.iter().take(3).map(|s| word_of(s)).collect()));
+    }
+
+    // 4. Contenu ↔ contenu des documents du dossier
+    let (cos, shared) = content_index.similarity(&key, &sig.content);
+    // En dessous de 0,08, la ressemblance de contenu relève du hasard.
+    let deep = ((cos - 0.08) * 2.2).clamp(0.0, 1.0);
+    if deep > 0.25 && !shared.is_empty() {
+        reasons.push(Reason::SimilarContent(shared));
+    }
+
+    // 5. Apprentissage
+    let lstems = learned_terms(index, &learned.by_stem, &name_terms, &key);
+    let lcontent = learned_terms(index, &learned.by_content, &content_terms, &key);
+    let lext = Learned::prob(learned.by_ext.get(&sig.ext), &key);
+    if lstems > 0.15 || lcontent > 0.2 {
+        reasons.push(Reason::PastChoices);
+    }
+
+    // 6. Type de fichier. Pour les documents (PDF, Word…), presque tous les dossiers en
+    // contiennent : l'extension ne départage rien, seuls des noms explicites comptent.
+    let generic_kind = matches!(sig.kind, FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation | FileKind::Other);
+    let kind = info
+        .map(|f| {
+            let share = if generic_kind { 0.0 } else { ext_share(&sig.ext, f) * 0.8 };
+            kind_affinity(sig.kind, f).max(share)
+        })
+        .unwrap_or(0.0);
+    if kind >= 0.5 {
+        reasons.push(Reason::SameType);
+    }
+
+    let parts = vec![
+        ("source", W_SOURCE * source),
+        ("contenu_dossier", W_DEEP * deep),
+        ("nom_appris", W_LEARNED_STEMS * lstems),
+        ("nom", W_LEXICAL * lex),
+        ("contenu_nom", W_CONTENT_LABELS * content_labels),
+        ("contenu_appris", W_LEARNED_CONTENT * lcontent),
+        ("type", W_KIND * kind),
+        ("ext_apprise", W_LEARNED_EXT * lext),
+    ];
+    let evidence: f32 = parts.iter().map(|(_, v)| v).sum();
+
+    // L'habitude (dossiers fréquents, récents) ne fait que départager des dossiers
+    // déjà pertinents : sans indice réel, elle ne doit pas faire remonter un dossier.
+    let mut habit = 0.0;
+    if let Some(u) = learned.usage.get(&key) {
+        let max_count = learned.usage.values().map(|u| u.count).max().unwrap_or(1).max(1) as f32;
+        let freq = (1.0 + u.count as f32).ln() / (1.0 + max_count).ln();
+        let age_days = now_secs.saturating_sub(u.last_secs) as f32 / 86_400.0;
+        habit += W_FREQUENCY * freq + W_RECENCY * (-age_days / 21.0).exp();
+    }
+    let mut penalty = 0.0;
+    if let Some(f) = info {
+        let age_days = now_secs.saturating_sub(f.modified_secs) as f32 / 86_400.0;
+        habit += W_ACTIVITY * (-age_days / 60.0).exp();
+        if f.depth == 0 {
+            penalty += 0.3;
+        }
+        if f.is_code_project {
+            penalty += 0.6;
+        }
+    }
+    let habit = habit * (evidence / 1.0).clamp(0.0, 1.0);
+    let score = evidence + habit - penalty;
+    let mut parts = parts;
+    parts.push(("habitude", habit));
+    parts.push(("penalite", -penalty));
+    Suggestion { path: path.to_path_buf(), score, evidence, reasons, parts }
+}
+
+/// Nom de dossier évident d'après les mots du fichier (`facture` → `Factures`).
+const KEYWORD_FOLDERS: &[(&str, &str)] = &[
+    ("facture", "Factures"),
+    ("invoice", "Factures"),
+    ("devis", "Devis"),
+    ("quote", "Devis"),
+    ("contrat", "Contrats"),
+    ("contract", "Contrats"),
+    ("releve", "Relevés"),
+    ("statement", "Relevés"),
+    ("quittance", "Quittances"),
+    ("loyer", "Logement"),
+    ("bail", "Logement"),
+    ("recu", "Reçus"),
+    ("receipt", "Reçus"),
+    ("bulletin", "Bulletins de salaire"),
+    ("payslip", "Bulletins de salaire"),
+    ("impot", "Impôts"),
+    ("imposition", "Impôts"),
+    ("assurance", "Assurances"),
+    ("insurance", "Assurances"),
+    ("banque", "Banque"),
+    ("mutuelle", "Santé"),
+    ("ordonnance", "Santé"),
+    ("cour", "Cours"),
+    ("td", "Cours"),
+    ("tp", "Cours"),
+    ("amphi", "Cours"),
+    ("chapitre", "Cours"),
+    ("exercice", "Cours"),
+    ("partiel", "Cours"),
+    ("examen", "Cours"),
+    ("lecture", "Cours"),
+    ("cv", "CV et candidatures"),
+    ("resume", "CV et candidatures"),
+    ("candidature", "CV et candidatures"),
+    ("motivation", "CV et candidatures"),
+    ("billet", "Voyages"),
+    ("boarding", "Voyages"),
+    ("reservation", "Voyages"),
+    ("booking", "Voyages"),
+    ("itinerary", "Voyages"),
+    ("memoire", "Mémoire"),
+    ("these", "Mémoire"),
+    ("rapport", "Rapports"),
+    ("report", "Rapports"),
+    ("notice", "Notices"),
+    ("manual", "Notices"),
+    ("manuel", "Notices"),
+    ("recette", "Recettes"),
+    ("wallpaper", "Fonds d'écran"),
+];
+
+/// Nom proposé pour un nouveau dossier : d'après le nom du fichier, puis son contenu,
+/// puis le site, puis le type de fichier.
+fn new_folder_name(sig: &FileSignals) -> String {
+    let content_stems: Vec<String> = sig.content.iter().take(5).map(|k| k.stem.clone()).collect();
+    for s in sig.stems.iter().chain(content_stems.iter()) {
+        if let Some((_, name)) = KEYWORD_FOLDERS.iter().find(|(k, _)| stem(k) == *s) {
+            return name.to_string();
+        }
+    }
+    if matches!(sig.kind, FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation) {
+        // Le sujet principal du document (« Biométhane »), s'il est net.
+        if let Some(k) = sig.content.first().filter(|k| k.word.chars().count() >= 4) {
+            let second = sig.content.get(1).map(|k| k.weight).unwrap_or(0.0);
+            if second < 0.95 || sig.content.len() < 3 {
+                return crate::text::capitalize_first(&k.word);
+            }
+        }
+        if let Some(brand) = sig.host.as_deref().and_then(brand_of).filter(|_| !sig.sources.iter().all(|s| is_carrier(s))) {
+            return brand;
+        }
+    }
+    sig.kind.default_folder_name().to_string()
+}
+
+/// Racine adaptée au type de fichier (Images pour une photo…), sinon Documents, sinon la première.
+fn default_root(index: &FolderIndex, kind: FileKind) -> Option<PathBuf> {
+    let role = match kind {
+        FileKind::Image => RootRole::Pictures,
+        FileKind::Video => RootRole::Videos,
+        FileKind::Audio => RootRole::Music,
+        _ => RootRole::Documents,
+    };
+    index
+        .root_with_role(role)
+        .or_else(|| index.root_with_role(RootRole::Documents))
+        .or_else(|| index.roots.first())
+        .map(|r| r.path.clone())
+}
+
+/// Propose jusqu'à `k` dossiers, du plus au moins probable, et éventuellement un dossier à créer.
+pub fn suggest(
+    index: &FolderIndex,
+    learned: &Learned,
+    content_index: &ContentIndex,
+    sig: &FileSignals,
+    now_secs: u64,
+    k: usize,
+) -> Suggestions {
+    let mut all: Vec<Suggestion> = index
+        .folders
+        .iter()
+        .map(|f| score_folder(index, learned, content_index, sig, &f.path, Some(f), now_secs))
+        .collect();
+    // Dossiers connus seulement par l'historique (choisis via « Parcourir », hors racines).
+    for path in learned.paths.values() {
+        if index.find(path).is_none() && path.is_dir() {
+            all.push(score_folder(index, learned, content_index, sig, path, None, now_secs));
+        }
+    }
+    all.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut folders: Vec<Suggestion> = all.iter().filter(|s| s.evidence >= MIN_EVIDENCE).take(k).cloned().collect();
+    let best_evidence = folders.first().map(|s| s.evidence).unwrap_or(0.0);
+
+    // Repli : la racine adaptée au type de fichier.
+    if folders.len() < k {
+        if let Some(root) = default_root(index, sig.kind) {
+            if !folders.iter().any(|s| path_key(&s.path) == path_key(&root)) {
+                folders.push(Suggestion { path: root, score: 0.0, evidence: 0.0, reasons: vec![Reason::Default], parts: Vec::new() });
+            }
+        }
+    }
+
+    let new_folder = if best_evidence < NEW_FOLDER_BELOW {
+        let name = new_folder_name(sig);
+        let name_stems = stems(&name);
+        let parent = default_root(index, sig.kind);
+        // Si un dossier de ce nom existe déjà, c'est lui qu'il faut proposer, pas un doublon.
+        let existing = index.folders.iter().find(|f| !name_stems.is_empty() && f.name_stems == name_stems);
+        match (existing, parent) {
+            (Some(f), _) => {
+                if !folders.iter().any(|s| path_key(&s.path) == path_key(&f.path)) {
+                    let s = Suggestion { path: f.path.clone(), score: 0.0, evidence: 0.0, reasons: vec![Reason::SameType], parts: Vec::new() };
+                    if folders.len() >= k {
+                        folders.pop();
+                    }
+                    folders.push(s);
+                }
+                None
+            }
+            (None, Some(parent)) => Some(NewFolder { parent, name }),
+            (None, None) => None,
+        }
+    } else {
+        None
+    };
+
+    Suggestions { confident: best_evidence >= CONFIDENT_EVIDENCE, folders, new_folder }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{scan, Root, ScanOptions};
+    use crate::testutil::TempDir;
+    use crate::text::keywords;
+
+    const NOW: u64 = 1_790_000_000;
+
+    fn fixture() -> (TempDir, FolderIndex) {
+        let t = TempDir::new("engine");
+        for f in [
+            "Documents/HEC/Cours/Microéconomie/TD1 micro.pdf",
+            "Documents/HEC/Cours/Microéconomie/TD2 micro.pdf",
+            "Documents/HEC/Cours/Finance d'entreprise/Chapitre 1.pdf",
+            "Documents/HEC/Parcours Engagement/Rapport de mission.docx",
+            "Documents/Factures/EDF/Facture EDF septembre.pdf",
+            "Documents/Factures/Orange/Facture Orange.pdf",
+            "Documents/Administratif/Assurance habitation.pdf",
+            "Documents/PSC/Note de synthèse.pdf",
+            "Documents/DM ANGLAIS.docx",
+            "Documents/TIPE PHYSIQUE DES VAGUES.docx",
+            "Pictures/Vacances Italie/IMG_001.jpg",
+            "Pictures/Captures d'écran/Capture 1.png",
+        ] {
+            t.file(f, b"x");
+        }
+        let roots = vec![
+            Root { path: t.path().join("Documents"), role: RootRole::Documents },
+            Root { path: t.path().join("Pictures"), role: RootRole::Pictures },
+        ];
+        let idx = scan(&roots, &ScanOptions::default());
+        (t, idx)
+    }
+
+    fn names(s: &Suggestions, root: &Path) -> Vec<String> {
+        s.folders
+            .iter()
+            .map(|f| f.path.strip_prefix(root).unwrap_or(&f.path).to_string_lossy().replace('\\', "/"))
+            .collect()
+    }
+
+    fn go(idx: &FolderIndex, learned: &Learned, sig: &FileSignals) -> Suggestions {
+        suggest(idx, learned, &ContentIndex::default(), sig, NOW, 3)
+    }
+
+    fn event(folder: PathBuf, sources: &[&str], name: &str, content: &str) -> LearnEvent {
+        let (st, ext) = split_name(name);
+        LearnEvent {
+            folder,
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+            ext,
+            stems: stems(&st),
+            content: keywords(content, 15).into_iter().map(|k| k.stem).collect(),
+            ts_secs: NOW - 3600,
+        }
+    }
+
+    #[test]
+    fn lexical_match_wins_cold_start() {
+        let (t, idx) = fixture();
+        let s = go(&idx, &Learned::default(), &FileSignals::new("TD3_micro.pdf", None));
+        assert_eq!(names(&s, t.path())[0], "Documents/HEC/Cours/Microéconomie");
+        // Les deux fichiers ont la même date dans le test : l'un ou l'autre sert d'exemple.
+        assert!(matches!(&s.folders[0].reasons[0], Reason::SimilarFile(n) if n.starts_with("TD") && n.ends_with("micro.pdf")));
+
+        let s = go(&idx, &Learned::default(), &FileSignals::new("facture-edf-octobre.pdf", None));
+        assert_eq!(names(&s, t.path())[0], "Documents/Factures/EDF");
+        assert!(s.confident);
+    }
+
+    #[test]
+    fn same_page_wins_after_a_single_filing() {
+        let (t, idx) = fixture();
+        let micro = t.path().join("Documents/HEC/Cours/Microéconomie");
+        let page = ["page:moodle.hec.fr/course/view.php?id=42", "host:moodle.hec.fr", "domain:hec.fr"];
+        let learned = Learned::from_events([&event(micro, &page, "td-elasticite.pdf", "")]);
+        // « Chapitre 2 » ressemble à la Finance par son nom, mais vient de la page du cours de micro.
+        let sig = FileSignals::new("Chapitre 2.pdf", Some("moodle.hec.fr")).with_sources(page.iter().map(|s| s.to_string()).collect());
+        let s = go(&idx, &learned, &sig);
+        assert_eq!(names(&s, t.path())[0], "Documents/HEC/Cours/Microéconomie");
+        assert_eq!(s.folders[0].reasons[0], Reason::SameSource { host: "moodle.hec.fr".into(), count: 1, same_page: true });
+    }
+
+    #[test]
+    fn same_site_wins_over_generic_name() {
+        let (t, idx) = fixture();
+        let edf = t.path().join("Documents/Factures/EDF");
+        let learned = Learned::from_events([&event(edf, &["host:particulier.edf.fr", "domain:edf.fr"], "doc.pdf", "")]);
+        let s = go(&idx, &learned, &FileSignals::new("document.pdf", Some("particulier.edf.fr")));
+        assert_eq!(names(&s, t.path())[0], "Documents/Factures/EDF");
+        assert!(matches!(s.folders[0].reasons[0], Reason::SameSource { count: 1, same_page: false, .. }));
+    }
+
+    #[test]
+    fn habit_never_wins_without_evidence() {
+        let (t, idx) = fixture();
+        // Trois dossiers utilisés souvent et récemment…
+        let mut events = Vec::new();
+        for (i, f) in ["Documents/Administratif", "Documents/PSC", "Documents/Factures/Orange"].iter().enumerate() {
+            for _ in 0..(5 + i) {
+                events.push(event(t.path().join(f), &[], "x.pdf", ""));
+            }
+        }
+        let learned = Learned::from_events(&events);
+        // …mais un document sur la microéconomie, au nom illisible.
+        let sig = FileSignals::new("fejbchdshj.pdf", None)
+            .with_content(keywords("Microéconomie. Élasticité-prix de la demande. La microéconomie étudie la demande.", 30));
+        let s = go(&idx, &learned, &sig);
+        assert_eq!(names(&s, t.path())[0], "Documents/HEC/Cours/Microéconomie");
+        // Un document sans rapport avec aucun dossier : l'habitude ne crée pas de fausse certitude.
+        let sig = FileSignals::new("fejbchdshj.pdf", None)
+            .with_content(keywords("Biométhane ISDND déchets enfouissement biogaz injection émission filière", 30));
+        let s = go(&idx, &learned, &sig);
+        assert!(!s.confident);
+        assert!(s.folders.iter().all(|f| f.evidence < CONFIDENT_EVIDENCE));
+    }
+
+    #[test]
+    fn mail_attachments_follow_their_content_not_the_mailbox() {
+        let (t, idx) = fixture();
+        let admin = t.path().join("Documents/Administratif");
+        let mail = ["host:mail.yahoo.com", "domain:yahoo.com"];
+        let learned = Learned::from_events([&event(admin, &mail, "attestation.pdf", "")]);
+        let text = "Microéconomie. Élasticité-prix de la demande. La microéconomie étudie la demande.";
+        let sig = FileSignals::new("TD.pdf", Some("mail.yahoo.com"))
+            .with_sources(mail.iter().map(|s| s.to_string()).collect())
+            .with_content(keywords(text, 30));
+        let s = go(&idx, &learned, &sig);
+        assert_eq!(names(&s, t.path())[0], "Documents/HEC/Cours/Microéconomie");
+        assert!(is_carrier("page:mail.google.com/mail/u/0"));
+        assert!(!is_carrier("host:moodle.hec.fr"));
+    }
+
+    #[test]
+    fn reads_content_when_the_name_says_nothing() {
+        let (t, idx) = fixture();
+        let text = "Microéconomie. Élasticité-prix de la demande. La microéconomie étudie la demande, \
+                    l'offre et l'équilibre. Microéconomie appliquée.";
+        let sig = FileSignals::new("document (3).pdf", None).with_content(keywords(text, 30));
+        let s = go(&idx, &Learned::default(), &sig);
+        assert_eq!(names(&s, t.path())[0], "Documents/HEC/Cours/Microéconomie");
+        assert!(matches!(&s.folders[0].reasons[0], Reason::ContentMatch(w) if w[0] == "microéconomie"));
+    }
+
+    #[test]
+    fn content_of_folders_guides_new_documents() {
+        let (t, idx) = fixture();
+        let mut ci = ContentIndex::default();
+        let psc = keywords("drones armée guerre intelligence artificielle défense drones guerre stratégie", 25);
+        ci.set_folder(&t.path().join("Documents/PSC"), psc.iter().map(|k| (k.stem.clone(), k.weight)).collect());
+        let micro = keywords("élasticité demande offre équilibre marché surplus", 25);
+        ci.set_folder(&t.path().join("Documents/HEC/Cours/Microéconomie"), micro.iter().map(|k| (k.stem.clone(), k.weight)).collect());
+        let compta = keywords("facture montant consommation électricité kwh", 25);
+        ci.set_folder(&t.path().join("Documents/Factures/EDF"), compta.iter().map(|k| (k.stem.clone(), k.weight)).collect());
+
+        let sig = FileSignals::new("article.pdf", None)
+            .with_content(keywords("Les drones transforment la guerre. Défense et intelligence artificielle : les drones.", 30));
+        let s = suggest(&idx, &Learned::default(), &ci, &sig, NOW, 3);
+        assert_eq!(names(&s, t.path())[0], "Documents/PSC");
+        assert!(matches!(&s.folders[0].reasons[0], Reason::SimilarContent(w) if w.contains(&"drones".to_string())));
+    }
+
+    #[test]
+    fn signatures_and_blending() {
+        let a = vec![("drone".to_string(), 1.0), ("guerre".to_string(), 0.5)];
+        let b = vec![("drone".to_string(), 1.0), ("armee".to_string(), 1.0)];
+        let sig = folder_signature(&[a.clone(), b]);
+        assert_eq!(sig[0], ("drone".to_string(), 1.0));
+        let mut ci = ContentIndex::default();
+        let f = PathBuf::from("/x/PSC");
+        ci.blend(&f, &a, 0.25);
+        assert_eq!(ci.len(), 1);
+        ci.blend(&f, &[(stem("satellite"), 1.0)], 0.25);
+        let (cos, _) = ci.similarity(&path_key(&f), &keywords("satellite satellite drone", 10));
+        assert!(cos > 0.0);
+    }
+
+    #[test]
+    fn learns_from_content_of_past_choices() {
+        let (t, idx) = fixture();
+        let target = t.path().join("Documents/HEC/Parcours Engagement");
+        let learned = Learned::from_events([&event(target, &[], "scan 12.pdf", "association bénévoles solidarité mission terrain association")]);
+        let sig = FileSignals::new("scan 13.pdf", None).with_content(keywords("Bilan de la mission : les bénévoles de l'association", 30));
+        let s = go(&idx, &learned, &sig);
+        assert_eq!(names(&s, t.path())[0], "Documents/HEC/Parcours Engagement");
+    }
+
+    #[test]
+    fn images_go_to_pictures() {
+        let (t, idx) = fixture();
+        let s = go(&idx, &Learned::default(), &FileSignals::new("Screenshot 2026-10-10 101010.png", None));
+        let n = names(&s, t.path());
+        assert!(n.iter().any(|p| p.starts_with("Pictures")), "{n:?}");
+    }
+
+    #[test]
+    fn proposes_new_folder_when_nothing_fits() {
+        let (t, idx) = fixture();
+        let s = go(&idx, &Learned::default(), &FileSignals::new("Devis plombier salle de bain.pdf", None));
+        assert!(!s.confident);
+        let nf = s.new_folder.expect("nouveau dossier proposé");
+        assert_eq!(nf.name, "Devis");
+        assert_eq!(nf.parent, t.path().join("Documents"));
+        assert!(!s.folders.is_empty(), "toujours au moins un dossier existant proposé");
+    }
+
+    #[test]
+    fn new_folder_name_from_content() {
+        let (_t, idx) = fixture();
+        let sig = FileSignals::new("scan_0042.pdf", None).with_content(keywords("Contrat de location. Le présent contrat est conclu entre…", 30));
+        let s = go(&idx, &Learned::default(), &sig);
+        assert_eq!(s.new_folder.map(|n| n.name).as_deref(), Some("Contrats"));
+    }
+
+    #[test]
+    fn no_duplicate_new_folder_if_it_exists() {
+        let (_t, idx) = fixture();
+        let s = go(&idx, &Learned::default(), &FileSignals::new("facture_free_mobile.pdf", None));
+        assert!(s.new_folder.is_none());
+        assert!(s.folders.iter().any(|f| f.path.ends_with("Factures")));
+    }
+
+    #[test]
+    fn loose_files_in_root_still_help() {
+        let (t, idx) = fixture();
+        let s = go(&idx, &Learned::default(), &FileSignals::new("DM anglais 3.docx", None));
+        assert_eq!(names(&s, t.path())[0], "Documents");
+    }
+}

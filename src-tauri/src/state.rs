@@ -1,0 +1,635 @@
+//! État de l'application : file d'attente, index, apprentissage, historique.
+//!
+//! Ordre de verrouillage (pour éviter tout interblocage) :
+//! `settings` → `queue` → `history` → `learned` → `index`. Les verrous sont tenus le
+//! moins longtemps possible et jamais pendant une opération de fichier longue.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+use landing_core::engine::{self, ContentIndex, FileSignals, Learned, Reason};
+use landing_core::extract::Extracted;
+use landing_core::text::{keywords, Keyword};
+use landing_core::zone;
+use landing_core::fsops;
+use landing_core::kind::FileKind;
+use landing_core::naming::{propose_names, split_name, NameContext};
+use landing_core::scan::{self, FolderIndex, Root, RootRole, ScanOptions};
+use landing_core::sensitive;
+
+use crate::platform;
+use crate::store::{History, Settings};
+
+pub fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Dossiers de l'utilisateur et de l'application.
+#[derive(Debug, Clone)]
+pub struct KnownPaths {
+    pub downloads: PathBuf,
+    pub data_dir: PathBuf,
+    pub roots: Vec<Root>,
+}
+
+impl KnownPaths {
+    pub fn detect(data_dir: PathBuf, extra_roots: &[String]) -> KnownPaths {
+        let home = dirs::home_dir().unwrap_or_default();
+        let downloads = dirs::download_dir().unwrap_or_else(|| home.join("Downloads"));
+        let mut roots: Vec<Root> = Vec::new();
+        let mut push = |p: Option<PathBuf>, role: RootRole| {
+            if let Some(p) = p {
+                if p.is_dir() && !roots.iter().any(|r| fsops::same_path(&r.path, &p)) {
+                    roots.push(Root { path: p, role });
+                }
+            }
+        };
+        push(dirs::document_dir(), RootRole::Documents);
+        push(dirs::desktop_dir(), RootRole::Desktop);
+        push(dirs::picture_dir(), RootRole::Pictures);
+        push(dirs::video_dir(), RootRole::Videos);
+        push(dirs::audio_dir(), RootRole::Music);
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            push(std::env::var_os(var).map(PathBuf::from), RootRole::Cloud);
+        }
+        push(Some(home.join("Dropbox")), RootRole::Cloud);
+        push(Some(home.join("Google Drive")), RootRole::Cloud);
+        for r in extra_roots {
+            push(Some(PathBuf::from(r)), RootRole::Custom);
+        }
+        KnownPaths { downloads, data_dir, roots }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vues envoyées à l'interface
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReasonView {
+    pub id: String,
+    pub detail: Option<String>,
+    /// Nombre de fichiers concernés (même source).
+    pub count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderChoice {
+    pub path: String,
+    /// Nom du dossier.
+    pub label: String,
+    /// Chemin lisible des parents : `Documents › HEC › Cours`.
+    pub trail: String,
+    pub reasons: Vec<ReasonView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewFolderChoice {
+    pub parent: String,
+    pub parent_trail: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemStatus {
+    Ready,
+    /// Fichier verrouillé par une autre application : nouvel essai automatique.
+    Waiting,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingItem {
+    pub id: String,
+    pub path: String,
+    pub file_name: String,
+    pub stem: String,
+    pub ext: String,
+    pub kind: String,
+    pub size: u64,
+    pub host: Option<String>,
+    pub detected_at: u64,
+    /// Mis de côté (« plus tard ») : n'apparaît plus spontanément.
+    pub deferred: bool,
+    pub names: Vec<String>,
+    pub folders: Vec<FolderChoice>,
+    pub new_folder: Option<NewFolderChoice>,
+    pub confident: bool,
+    pub sensitive: Option<String>,
+    pub duplicate_of: Option<String>,
+    pub status: ItemStatus,
+    pub message: Option<String>,
+    /// Lecture du contenu : `reading` (en cours), `done` (lu), `none` (illisible ou non pris en charge).
+    pub content_status: String,
+    /// Clés de source, pour l'historique et l'apprentissage.
+    #[serde(skip)]
+    pub sources: Vec<String>,
+    /// Mots-clés du contenu (racine, poids) ; vide pour un document sensible.
+    #[serde(skip)]
+    pub keywords: Vec<(String, f32)>,
+}
+
+/// Temps accordé à la lecture du contenu avant d'afficher la fenêtre. Au-delà, la
+/// fenêtre s'affiche et les propositions se mettent à jour quand la lecture finit.
+const CONTENT_BUDGET: Duration = Duration::from_millis(350);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueChanged {
+    /// `arrival` : nouveau fichier ; `update` : mise à jour ; `open` : ouverture demandée.
+    pub reason: String,
+    pub count: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Cœur
+// ---------------------------------------------------------------------------
+
+pub struct AppCore {
+    pub app: AppHandle,
+    pub paths: RwLock<KnownPaths>,
+    pub settings: Mutex<Settings>,
+    pub queue: Mutex<Vec<PendingItem>>,
+    pub history: Mutex<History>,
+    pub learned: RwLock<Learned>,
+    pub index: RwLock<FolderIndex>,
+    pub index_ready: AtomicBool,
+    /// Signature de contenu de chaque dossier (voir `deep.rs`).
+    pub content_index: RwLock<ContentIndex>,
+    /// Chemins que l'app vient d'écrire elle-même (annulation) : à ne pas reproposer.
+    self_written: Mutex<HashMap<String, Instant>>,
+    /// Fichiers laissés volontairement dans Téléchargements : à ne pas reproposer.
+    pub dismissed: Mutex<HashSet<String>>,
+    next_id: AtomicU64,
+}
+
+pub type Core = Arc<AppCore>;
+
+fn key(p: &Path) -> String {
+    scan::path_key(p)
+}
+
+impl AppCore {
+    pub fn new(app: AppHandle, paths: KnownPaths, settings: Settings, history: History) -> Core {
+        let learned = Learned::from_events(&history.learn_events());
+        Arc::new(AppCore {
+            app,
+            paths: RwLock::new(paths),
+            settings: Mutex::new(settings),
+            queue: Mutex::new(Vec::new()),
+            history: Mutex::new(history),
+            learned: RwLock::new(learned),
+            index: RwLock::new(FolderIndex::default()),
+            index_ready: AtomicBool::new(false),
+            content_index: RwLock::new(ContentIndex::default()),
+            self_written: Mutex::new(HashMap::new()),
+            dismissed: Mutex::new(HashSet::new()),
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.paths.read().unwrap().data_dir.join("settings.json")
+    }
+
+    pub fn queue_path(&self) -> PathBuf {
+        self.paths.read().unwrap().data_dir.join("queue.json")
+    }
+
+    pub fn downloads(&self) -> PathBuf {
+        self.paths.read().unwrap().downloads.clone()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.settings.lock().unwrap().paused
+    }
+
+    /// (Ré)indexe les dossiers de l'utilisateur. Appelé au démarrage puis périodiquement.
+    pub fn rebuild_index(&self) {
+        let (roots, excluded) = {
+            let p = self.paths.read().unwrap();
+            (p.roots.clone(), vec![p.downloads.clone(), p.data_dir.clone()])
+        };
+        let t = Instant::now();
+        let idx = scan::scan(&roots, &ScanOptions { excluded, ..Default::default() });
+        crate::info!(
+            "index : {} dossiers, {} racines, {} ms",
+            idx.folders.len(),
+            idx.roots.len(),
+            t.elapsed().as_millis()
+        );
+        *self.index.write().unwrap() = idx;
+        self.index_ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn rebuild_learned(&self) {
+        let events = self.history.lock().unwrap().learn_events();
+        *self.learned.write().unwrap() = Learned::from_events(&events);
+    }
+
+    /// Note qu'on vient d'écrire ce chemin : le surveillant ne doit pas le reproposer.
+    pub fn mark_self_written(&self, p: &Path) {
+        let mut m = self.self_written.lock().unwrap();
+        m.retain(|_, t| t.elapsed() < Duration::from_secs(120));
+        m.insert(key(p), Instant::now());
+    }
+
+    pub fn is_self_written(&self, p: &Path) -> bool {
+        let m = self.self_written.lock().unwrap();
+        m.get(&key(p)).map(|t| t.elapsed() < Duration::from_secs(120)).unwrap_or(false)
+    }
+
+    pub fn is_queued(&self, p: &Path) -> bool {
+        let k = key(p);
+        self.queue.lock().unwrap().iter().any(|i| key(Path::new(&i.path)) == k)
+    }
+
+    pub fn is_dismissed(&self, p: &Path) -> bool {
+        self.dismissed.lock().unwrap().contains(&key(p))
+    }
+
+    // -----------------------------------------------------------------------
+    // Analyse d'un fichier arrivé
+    // -----------------------------------------------------------------------
+
+    /// Analyse un fichier et l'ajoute à la file. La fenêtre s'affiche tout de suite ;
+    /// si la lecture du contenu dépasse [`CONTENT_BUDGET`], les propositions sont
+    /// mises à jour dès qu'elle se termine.
+    pub fn analyze_and_enqueue(self: &Arc<Self>, path: &Path, reason: &str, deferred: bool) {
+        let t = Instant::now();
+        let Some((mut item, pending)) = self.analyze(path) else { return };
+        item.deferred = deferred;
+        let id = item.id.clone();
+        crate::info!(
+            "analyse {} ms : {} (site : {}, contenu : {}, {} mots-clés)",
+            t.elapsed().as_millis(),
+            item.file_name,
+            item.host.as_deref().unwrap_or("inconnu"),
+            item.content_status,
+            item.keywords.len()
+        );
+        self.enqueue(item, reason);
+        if let Some(rx) = pending {
+            let core = self.clone();
+            std::thread::spawn(move || {
+                let t = Instant::now();
+                let extracted = rx.recv_timeout(Duration::from_secs(15)).ok().flatten();
+                crate::info!("contenu lu après {} ms ({})", t.elapsed().as_millis() + CONTENT_BUDGET.as_millis(), if extracted.is_some() { "ok" } else { "illisible" });
+                core.apply_content(&id, extracted);
+            });
+        }
+    }
+
+    /// Première analyse : métadonnées, source, et contenu s'il est lu à temps.
+    fn analyze(&self, path: &Path) -> Option<(PendingItem, Option<Receiver<Option<Extracted>>>)> {
+        let md = std::fs::metadata(path).ok()?;
+        if !md.is_file() {
+            return None;
+        }
+        // On attend l'index quelques secondes au démarrage, pour des propositions utiles.
+        let start = Instant::now();
+        while !self.index_ready.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let file_name = path.file_name()?.to_string_lossy().into_owned();
+        let (stem, ext) = split_name(&file_name);
+        let kind = FileKind::from_ext(&ext);
+        let zone_info = platform::read_zone(path);
+        let host = zone_info.best_host();
+        let sources = zone::source_keys(&zone_info);
+
+        // Lecture du contenu en parallèle, dans la limite du budget.
+        let (extracted, pending) = if crate::content::readable(&ext) {
+            let rx = crate::content::read_async(path.to_path_buf());
+            match rx.recv_timeout(CONTENT_BUDGET) {
+                Ok(x) => (x, None),
+                Err(RecvTimeoutError::Timeout) => (None, Some(rx)),
+                Err(RecvTimeoutError::Disconnected) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        let content_status = if pending.is_some() {
+            "reading"
+        } else if extracted.is_some() {
+            "done"
+        } else {
+            "none"
+        };
+
+        let mut item = PendingItem {
+            id: format!("f{}", self.next_id.fetch_add(1, Ordering::SeqCst)),
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            stem,
+            ext,
+            kind: kind.id().to_string(),
+            size: md.len(),
+            host,
+            detected_at: now_ms(),
+            deferred: false,
+            names: Vec::new(),
+            folders: Vec::new(),
+            new_folder: None,
+            confident: false,
+            sensitive: None,
+            duplicate_of: None,
+            status: ItemStatus::Ready,
+            message: None,
+            content_status: content_status.to_string(),
+            sources,
+            keywords: Vec::new(),
+        };
+        self.fill(&mut item, extracted.as_ref());
+        Some((item, pending))
+    }
+
+    /// Noms, sensibilité et dossiers proposés, avec le contenu s'il est connu.
+    fn fill(&self, item: &mut PendingItem, extracted: Option<&Extracted>) {
+        let content: Vec<Keyword> = extracted.map(|x| keywords(&x.text, 30)).unwrap_or_default();
+        item.names = propose_names(&item.file_name, &name_context(item.host.clone(), extracted, &content));
+        item.sensitive = sensitive::assess(&item.file_name, extracted.map(|x| x.text.as_str())).map(|r| r.id().to_string());
+        // Un document sensible n'est jamais résumé, même localement, dans l'historique.
+        item.keywords = if item.sensitive.is_some() {
+            Vec::new()
+        } else {
+            content.iter().take(15).map(|k| (k.stem.clone(), k.weight)).collect()
+        };
+
+        let signals = FileSignals::new(&item.file_name, item.host.as_deref()).with_sources(item.sources.clone()).with_content(content);
+        let learned = self.learned.read().unwrap();
+        let index = self.index.read().unwrap();
+        let content_index = self.content_index.read().unwrap();
+        let s = engine::suggest(&index, &learned, &content_index, &signals, now_ms() / 1000, 3);
+        if cfg!(debug_assertions) {
+            let top: Vec<String> = s
+                .folders
+                .iter()
+                .map(|f| format!("{} ({:.2})", f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), f.evidence))
+                .collect();
+            crate::info!("propositions pour {} : {} ; noms : {:?}", item.file_name, top.join(", "), item.names);
+        }
+        let words = original_words(&item.stem);
+        item.folders = s.folders.iter().map(|f| folder_choice(&index, &f.path, &f.reasons, &words)).collect();
+        item.new_folder = s.new_folder.map(|nf| NewFolderChoice {
+            parent_trail: trail_of(&index, &nf.parent, true),
+            parent: nf.parent.to_string_lossy().into_owned(),
+            name: nf.name,
+        });
+        item.confident = s.confident;
+    }
+
+    /// Seconde passe, quand le contenu a fini d'être lu.
+    fn apply_content(&self, id: &str, extracted: Option<Extracted>) {
+        let Some(mut item) = self.item(id) else { return };
+        item.content_status = if extracted.is_some() { "done" } else { "none" }.to_string();
+        self.fill(&mut item, extracted.as_ref());
+        let replaced = {
+            let mut q = self.queue.lock().unwrap();
+            match q.iter_mut().find(|i| i.id == id) {
+                Some(slot) => {
+                    // On garde l'état de l'élément (mis de côté, en attente, doublon…).
+                    item.deferred = slot.deferred;
+                    item.status = slot.status.clone();
+                    item.message = slot.message.clone();
+                    item.duplicate_of = slot.duplicate_of.clone();
+                    *slot = item;
+                    true
+                }
+                None => false,
+            }
+        };
+        if replaced {
+            self.queue_changed("content");
+        }
+    }
+
+    /// Cherche si un fichier identique existe déjà chez l'utilisateur.
+    pub fn find_duplicate(&self, path: &Path, size: u64) -> Option<PathBuf> {
+        if size == 0 || size > 2_000_000_000 {
+            return None;
+        }
+        let mut candidates: Vec<PathBuf> = self.index.read().unwrap().same_size(size).iter().take(8).cloned().collect();
+        // Copies dans Téléchargements même (le même fichier téléchargé deux fois : « x (1).pdf »).
+        if let Ok(rd) = std::fs::read_dir(self.downloads()) {
+            candidates.extend(
+                rd.flatten()
+                    .filter(|e| e.metadata().map(|m| m.is_file() && m.len() == size).unwrap_or(false))
+                    .map(|e| e.path())
+                    .filter(|p| !landing_core::download::is_ignored_name(&p.file_name().unwrap_or_default().to_string_lossy()))
+                    .take(8),
+            );
+        }
+        candidates
+            .into_iter()
+            .filter(|c| !fsops::same_path(c, path) && c.exists())
+            .find(|c| fsops::files_identical(path, c).unwrap_or(false))
+    }
+
+    /// Ajoute un fichier à la file et prévient l'interface.
+    pub fn enqueue(self: &Arc<Self>, item: PendingItem, reason: &str) {
+        let path = PathBuf::from(&item.path);
+        let (id, size) = (item.id.clone(), item.size);
+        {
+            let mut q = self.queue.lock().unwrap();
+            if q.iter().any(|i| key(Path::new(&i.path)) == key(&path)) {
+                return;
+            }
+            q.push(item);
+        }
+        crate::info!("arrivée : {} ({id})", path.display());
+        self.queue_changed(reason);
+
+        // Doublon : vérifié en arrière-plan pour ne pas retarder la fenêtre.
+        let core = self.clone();
+        std::thread::spawn(move || {
+            if let Some(dup) = core.find_duplicate(&path, size) {
+                let mut changed = false;
+                if let Some(i) = core.queue.lock().unwrap().iter_mut().find(|i| i.id == id) {
+                    i.duplicate_of = Some(dup.to_string_lossy().into_owned());
+                    changed = true;
+                }
+                if changed {
+                    core.queue_changed("update");
+                }
+            }
+        });
+    }
+
+    /// Enregistre la file, met à jour l'icône et prévient les fenêtres.
+    pub fn queue_changed(&self, reason: &str) {
+        let (count, paths) = {
+            let q = self.queue.lock().unwrap();
+            (q.len(), q.iter().map(|i| i.path.clone()).collect::<Vec<_>>())
+        };
+        crate::store::save_queue(&self.queue_path(), &paths);
+        crate::tray::update(&self.app, count, self.is_paused());
+        let _ = self.app.emit("queue-changed", QueueChanged { reason: reason.to_string(), count });
+    }
+
+    pub fn remove_item(&self, id: &str) -> Option<PendingItem> {
+        let mut q = self.queue.lock().unwrap();
+        let pos = q.iter().position(|i| i.id == id)?;
+        Some(q.remove(pos))
+    }
+
+    pub fn item(&self, id: &str) -> Option<PendingItem> {
+        self.queue.lock().unwrap().iter().find(|i| i.id == id).cloned()
+    }
+
+    pub fn update_item(&self, id: &str, f: impl FnOnce(&mut PendingItem)) {
+        if let Some(i) = self.queue.lock().unwrap().iter_mut().find(|i| i.id == id) {
+            f(i);
+        }
+    }
+}
+
+/// Chemin lisible d'un dossier : `Documents › HEC › Cours` (parents seulement si `include_self` est faux).
+pub fn trail_of(index: &FolderIndex, folder: &Path, include_self: bool) -> String {
+    let root = index
+        .roots
+        .iter()
+        .filter(|r| fsops::is_inside(folder, &r.path))
+        .max_by_key(|r| r.path.as_os_str().len());
+    let mut parts: Vec<String> = Vec::new();
+    match root {
+        Some(r) => {
+            parts.push(r.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.path.display().to_string()));
+            if let Ok(rel) = folder.strip_prefix(&r.path) {
+                parts.extend(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+            }
+        }
+        None => {
+            parts.extend(folder.components().filter_map(|c| match c {
+                std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                std::path::Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().into_owned()),
+                _ => None,
+            }));
+        }
+    }
+    if !include_self && parts.len() > 1 {
+        parts.pop();
+    } else if !include_self {
+        return String::new();
+    }
+    parts.join(" › ")
+}
+
+/// Contexte de nommage : site, titre déclaré, titre déduit du texte, mots-clés.
+fn name_context(host: Option<String>, extracted: Option<&Extracted>, content: &[Keyword]) -> NameContext {
+    NameContext {
+        host,
+        document_title: extracted.and_then(|x| x.title.clone()),
+        content_title: extracted.and_then(|x| landing_core::naming::title_from_text(&x.text)),
+        keywords: content.iter().take(3).map(|k| k.word.clone()).collect(),
+    }
+}
+
+impl AppCore {
+    /// Diagnostic complet d'un fichier (versions de développement) : source, contenu,
+    /// noms, et détail du score des 8 meilleurs dossiers.
+    pub fn explain(&self, path: &Path) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let _ = writeln!(out, "fichier : {}", path.display());
+        let zone_raw = platform::read_zone_raw(path);
+        let _ = writeln!(out, "marque du Web : {}", zone_raw.as_deref().map(|z| z.replace(['\r', '\n'], " | ")).unwrap_or_else(|| "absente".into()));
+        let zone_info = platform::read_zone(path);
+        let sources = zone::source_keys(&zone_info);
+        let _ = writeln!(out, "sources : {sources:?}");
+        match std::fs::metadata(path) {
+            Ok(md) => {
+                let _ = writeln!(
+                    out,
+                    "taille : {} octets, attributs : 0x{:x}, dans le cloud : {}",
+                    md.len(),
+                    landing_core::scan::raw_attributes(&md),
+                    landing_core::scan::is_cloud_placeholder(&md)
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "métadonnées illisibles : {e}");
+            }
+        }
+        if let Err(e) = std::fs::File::open(path) {
+            let _ = writeln!(out, "ouverture impossible : {e}");
+        }
+        let t = Instant::now();
+        let extracted = crate::content::read(path);
+        let _ = writeln!(out, "lecture : {} ms, {} caractères", t.elapsed().as_millis(), extracted.as_ref().map(|x| x.text.chars().count()).unwrap_or(0));
+        let content: Vec<Keyword> = extracted.as_ref().map(|x| keywords(&x.text, 30)).unwrap_or_default();
+        let _ = writeln!(out, "titre déclaré : {:?}", extracted.as_ref().and_then(|x| x.title.clone()));
+        let _ = writeln!(out, "titre déduit : {:?}", extracted.as_ref().and_then(|x| landing_core::naming::title_from_text(&x.text)));
+        let _ = writeln!(
+            out,
+            "mots-clés : {}",
+            content.iter().take(15).map(|k| format!("{} {:.2}", k.word, k.weight)).collect::<Vec<_>>().join(", ")
+        );
+        let names = propose_names(&file_name, &name_context(zone_info.best_host(), extracted.as_ref(), &content));
+        let _ = writeln!(out, "noms : {names:?}");
+        let _ = writeln!(out, "sensible : {:?}", sensitive::assess(&file_name, extracted.as_ref().map(|x| x.text.as_str())));
+        let signals = FileSignals::new(&file_name, zone_info.best_host().as_deref()).with_sources(sources).with_content(content);
+        let learned = self.learned.read().unwrap();
+        let index = self.index.read().unwrap();
+        let content_index = self.content_index.read().unwrap();
+        let s = engine::suggest(&index, &learned, &content_index, &signals, now_ms() / 1000, 8);
+        let _ = writeln!(out, "confiant : {} ; nouveau dossier : {:?}", s.confident, s.new_folder.map(|n| n.name));
+        let _ = writeln!(out, "index : {} dossiers ; contenu décrit : {} dossiers", index.folders.len(), content_index.len());
+        for f in &s.folders {
+            let parts: Vec<String> = f.parts.iter().filter(|(_, v)| v.abs() > 0.005).map(|(k, v)| format!("{k}={v:.2}")).collect();
+            let _ = writeln!(out, "  {:.2} (indices {:.2}) {} | {} | {:?}", f.score, f.evidence, trail_of(&index, &f.path, true), parts.join(" "), f.reasons);
+        }
+        out
+    }
+}
+
+/// Racine de mot → mot tel qu'écrit dans le nom du fichier (pour expliquer une
+/// suggestion avec les mots de l'utilisateur, pas avec des racines tronquées).
+fn original_words(stem: &str) -> HashMap<String, String> {
+    use landing_core::text::{fold, split_words, stem as stem_of};
+    let mut m = HashMap::new();
+    for w in split_words(stem) {
+        m.entry(stem_of(&fold(&w))).or_insert(w);
+    }
+    m
+}
+
+fn folder_choice(index: &FolderIndex, path: &Path, reasons: &[Reason], words: &HashMap<String, String>) -> FolderChoice {
+    FolderChoice {
+        path: path.to_string_lossy().into_owned(),
+        label: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+        trail: trail_of(index, path, false),
+        reasons: reasons
+            .iter()
+            .map(|r| match r {
+                Reason::SameSource { host, count, same_page } => ReasonView {
+                    id: if *same_page { "same_page" } else { "same_source" }.to_string(),
+                    detail: Some(host.clone()),
+                    count: Some(*count),
+                },
+                Reason::SimilarName(stems) => ReasonView {
+                    id: r.id().to_string(),
+                    detail: Some(stems.iter().map(|s| words.get(s).cloned().unwrap_or_else(|| s.clone())).collect::<Vec<_>>().join(", ")),
+                    count: None,
+                },
+                Reason::SimilarFile(name) => ReasonView { id: r.id().to_string(), detail: Some(name.clone()), count: None },
+                Reason::ContentMatch(w) | Reason::SimilarContent(w) => ReasonView { id: r.id().to_string(), detail: Some(w.join(", ")), count: None },
+                _ => ReasonView { id: r.id().to_string(), detail: None, count: None },
+            })
+            .collect(),
+    }
+}

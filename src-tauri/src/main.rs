@@ -1,0 +1,124 @@
+//! Landing : chaque téléchargement rangé et bien nommé en un clic.
+//!
+//! Architecture :
+//! - `landing-core` (crate séparé, sans dépendance) : toute la logique métier, testée ;
+//! - `state` : file d'attente, index, apprentissage, historique ;
+//! - `watcher` : surveillance du dossier Téléchargements ;
+//! - `windows` / `tray` : fenêtre de rangement, historique, icône ;
+//! - `commands` : ce que l'interface (dossier `ui/`) peut demander.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod content;
+mod deep;
+mod explain;
+mod log;
+mod platform;
+mod state;
+mod store;
+mod tray;
+mod watcher;
+mod windows;
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use tauri::{Manager, RunEvent};
+
+use state::{AppCore, Core, KnownPaths};
+use store::{History, Settings};
+
+static LANG: OnceLock<String> = OnceLock::new();
+
+/// Langue de l'interface : `fr` ou `en`.
+pub fn lang() -> String {
+    LANG.get_or_init(|| if platform::system_language() == "fr" { "fr".into() } else { "en".into() }).clone()
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // Relancer l'app ouvre l'historique plutôt qu'une seconde instance.
+            windows::open_history(app, tray::texts(&lang()).history_title);
+        }))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            log::init(data_dir.join("landing.log"));
+            crate::info!("démarrage de Landing {} ({})", env!("CARGO_PKG_VERSION"), lang());
+
+            let settings = Settings::load(&data_dir.join("settings.json"));
+            let history = History::load(&data_dir.join("history.jsonl"));
+            let paths = KnownPaths::detect(data_dir.clone(), &settings.extra_roots);
+            crate::info!("téléchargements : {}", paths.downloads.display());
+            for r in &paths.roots {
+                crate::info!("racine {:?} : {}", r.role, r.path.display());
+            }
+            let queued = store::load_queue(&data_dir.join("queue.json"));
+            let paused = settings.paused;
+            let core: Core = AppCore::new(handle.clone(), paths, settings, history);
+            app.manage(core.clone());
+
+            windows::create_popup(&handle)?;
+            tray::create(&handle, 0, paused)?;
+
+            // Index des dossiers, puis file restaurée, en arrière-plan.
+            let c = core.clone();
+            std::thread::spawn(move || {
+                c.rebuild_index();
+                for p in queued {
+                    let path = std::path::PathBuf::from(&p);
+                    if path.is_file() {
+                        c.analyze_and_enqueue(&path, "update", true);
+                    }
+                }
+                c.queue_changed("update");
+                // Réindexation périodique (dossiers créés ou renommés hors de Landing).
+                loop {
+                    std::thread::sleep(Duration::from_secs(15 * 60));
+                    c.rebuild_index();
+                }
+            });
+
+            deep::start(core.clone());
+            explain::start(core.clone());
+            watcher::start(core);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_bootstrap,
+            commands::ui_log,
+            commands::mark_welcomed,
+            commands::get_queue,
+            commands::popup_show,
+            commands::popup_hide,
+            commands::open_history,
+            commands::defer_items,
+            commands::dismiss_item,
+            commands::open_item,
+            commands::pick_folder,
+            commands::commit_item,
+            commands::extract_item,
+            commands::trash_item,
+            commands::try_recent,
+            commands::get_history,
+            commands::undo_entry,
+            commands::reveal_path,
+            commands::open_path,
+        ])
+        .build(tauri::generate_context!())
+        .expect("impossible de démarrer Landing");
+
+    app.run(|_app, event| {
+        // L'app vit dans la zone de notification : fermer une fenêtre ne la quitte pas.
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
+}
