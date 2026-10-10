@@ -578,7 +578,9 @@ fn score_folder(
     // 5. Apprentissage
     let lstems = learned_terms(index, &learned.by_stem, &name_terms, &key) * name_info;
     let lcontent = learned_terms(index, &learned.by_content, &content_terms, &key);
-    let lext = Learned::prob(learned.by_ext.get(&sig.ext), &key);
+    // L'extension apprise ne départage rien pour les documents (tout est en PDF).
+    let generic_ext = matches!(sig.kind, FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation | FileKind::Other);
+    let lext = if generic_ext { 0.0 } else { Learned::prob(learned.by_ext.get(&sig.ext), &key) };
     if lstems > 0.15 || lcontent > 0.2 {
         reasons.push(Reason::PastChoices);
     }
@@ -606,7 +608,14 @@ fn score_folder(
         ("type", W_KIND * kind),
         ("ext_apprise", W_LEARNED_EXT * lext),
     ];
-    let evidence: f32 = parts.iter().map(|(_, v)| v).sum();
+    let mut evidence: f32 = parts.iter().map(|(_, v)| v).sum();
+    // Dossier fabriqué par un programme (espace de travail daté, `Page_files`…) : jamais
+    // proposé, sauf si l'utilisateur y a déjà rangé quelque chose lui-même.
+    let mut machine = 0.0;
+    if info.map(|f| f.is_generated).unwrap_or(false) && !learned.usage.contains_key(&key) {
+        machine = evidence;
+        evidence = 0.0;
+    }
 
     // L'habitude (dossiers fréquents, récents) ne fait que départager des dossiers
     // déjà pertinents : sans indice réel, elle ne doit pas faire remonter un dossier.
@@ -628,9 +637,14 @@ fn score_folder(
             penalty += 0.6;
         }
     }
-    let habit = habit * (evidence / 1.0).clamp(0.0, 1.0);
+    // Au plus la moitié de l'habitude, et seulement pour un dossier déjà bien indiqué :
+    // elle départage des dossiers proches, elle ne renverse pas un écart d'indices.
+    let habit = habit * (evidence / 2.0).clamp(0.0, 0.5);
     let score = evidence + habit - penalty;
     let mut parts = parts;
+    if machine > 0.0 {
+        parts.push(("dossier_fabrique", -machine));
+    }
     parts.push(("habitude", habit));
     parts.push(("penalite", -penalty));
     Suggestion { path: path.to_path_buf(), score, evidence, reasons, parts }
@@ -976,6 +990,66 @@ mod tests {
             .with_content(keywords("Soit G un groupe fini. Démontrer que l'ordre de tout élément divise le cardinal du groupe. Anneaux et entiers.", 30));
         let s = suggest(&idx, &Learned::default(), &ci, &sig, NOW, 3);
         assert_eq!(names(&s, t.path())[0], "Documents/Maths/DS/DS09");
+    }
+
+    #[test]
+    fn machine_made_folders_stay_behind() {
+        // Espaces de travail d'outils (dossiers datés) et fichiers de pages web enregistrées.
+        let t = TempDir::new("machine");
+        for f in [
+            "Documents/Codex/2026-10-10/r-s/work/general.txt",
+            "Documents/Codex/2026-10-05/c-e/work/page7.png",
+            "Documents/Anglais/Work and society.docx",
+            "Bureau/Projet/01-Remediation - JupyterLab_files/remediation.js",
+        ] {
+            t.file(f, b"x");
+        }
+        let roots = vec![
+            Root { path: t.path().join("Documents"), role: RootRole::Documents },
+            Root { path: t.path().join("Bureau"), role: RootRole::Desktop },
+        ];
+        let idx = scan(&roots, &ScanOptions::default());
+        assert!(idx.folders.iter().any(|f| f.is_generated && f.path.ends_with("work")));
+        let s = go(&idx, &Learned::default(), &FileSignals::new("10-Work_23.docx", None));
+        assert_eq!(names(&s, t.path())[0], "Documents/Anglais");
+        let s = go(&idx, &Learned::default(), &FileSignals::new("01-Remediation.ipynb", None));
+        assert!(!names(&s, t.path())[0].contains("_files"), "{:?}", names(&s, t.path()));
+        // Une fois choisi par l'utilisateur, un tel dossier redevient une proposition normale.
+        let work = t.path().join("Documents/Codex/2026-10-10/r-s/work");
+        let learned = Learned::from_events([&event(work.clone(), &[], "notes work.txt", "")]);
+        let s = go(&idx, &learned, &FileSignals::new("work plan.txt", None));
+        assert_eq!(s.folders[0].path, work);
+    }
+
+    #[test]
+    fn recent_habit_does_not_beat_better_evidence() {
+        // Jean vient de ranger deux PDF dans un projet ; une attestation d'assurance arrive :
+        // le dossier du projet (récent, fréquent) ne doit pas passer devant Administratif.
+        let (t, idx) = fixture();
+        let projet = t.path().join("Documents/HEC/Parcours Engagement");
+        let learned = Learned::from_events([
+            &event(projet.clone(), &[], "Eurobot_General_Rules.pdf", "robot match table points"),
+            &event(projet.clone(), &[], "CR Réu de démarrage.pdf", "réunion robot équipe"),
+            &event(projet.clone(), &[], "Planning Jean.pdf", "planning semaine robot"),
+        ]);
+        let sig = FileSignals::new("001-ATTESTATION JEAN 2025-2026.pdf", Some("mail.yahoo.com"))
+            .with_content(keywords("Allianz Habitation. Attestation d'assurance habitation : le contrat couvre le logement.", 30));
+        let s = go(&idx, &learned, &sig);
+        assert_eq!(names(&s, t.path())[0], "Documents/Administratif", "{:?}", s.folders.iter().map(|f| (f.path.clone(), f.parts.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn machine_dir_names() {
+        use crate::scan::is_machine_dir_name;
+        assert!(is_machine_dir_name("2026-10-10"));
+        assert!(is_machine_dir_name("20261010"));
+        assert!(is_machine_dir_name("2026-10-10 14.32.10"));
+        assert!(is_machine_dir_name("Page_files"));
+        assert!(is_machine_dir_name("021f0c7d-ccdf-4d3e-b8d0-3f5e9ffc466e"));
+        assert!(!is_machine_dir_name("2026"));
+        assert!(!is_machine_dir_name("Voyage 2026-10"));
+        assert!(!is_machine_dir_name("Factures"));
+        assert!(!is_machine_dir_name("DS09"));
     }
 
     #[test]

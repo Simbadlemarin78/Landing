@@ -23,6 +23,14 @@ pub fn init(default_path: PathBuf) {
     if let Ok(mut guard) = LOG_FILE.lock() {
         *guard = Some(path);
     }
+    // Une panne dans un fil (lecture d'un fichier malformé…) laisse une trace dans le
+    // journal, même dans la version installée qui n'a pas de console.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current().name().unwrap_or("?").to_string();
+        write("PANIC", &format!("fil {thread} : {info}"));
+        default_hook(info);
+    }));
 }
 
 pub fn write(level: &str, msg: &str) {

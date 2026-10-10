@@ -83,6 +83,33 @@ pub struct FolderInfo {
     pub modified_secs: u64,
     /// Projet de code (`.git`, `package.json`…) : proposé, mais jamais parcouru.
     pub is_code_project: bool,
+    /// Dossier fabriqué par un programme (nommé par une date, un identifiant, ou
+    /// `Page_files` d'une page web enregistrée), ou situé dans un tel dossier.
+    pub is_generated: bool,
+}
+
+/// Nom de dossier fabriqué par un programme : date seule (`2026-10-10`, `20261010`),
+/// identifiant (`9f8a7b6c-…`, hash), ou fichiers d'une page web enregistrée (`Page_files`).
+pub fn is_machine_dir_name(name: &str) -> bool {
+    let n = name.trim();
+    let digits: String = n.chars().filter(|c| c.is_ascii_digit()).collect();
+    let only_date_chars = n.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | 'T' | ' ' | ':'));
+    if only_date_chars && (8..=14).contains(&digits.len()) {
+        if let Ok(y) = digits[..4].parse::<u32>() {
+            if (1990..=2099).contains(&y) {
+                return true;
+            }
+        }
+    }
+    let low = n.to_lowercase();
+    if low.ends_with("_files") || low.ends_with("_fichiers") || low.ends_with("-files") {
+        return true;
+    }
+    crate::text::is_noise_chunk(n) || {
+        // UUID : 8-4-4-4-12 caractères hexadécimaux.
+        let parts: Vec<&str> = n.split('-').collect();
+        parts.len() == 5 && parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && n.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    }
 }
 
 /// Index de tous les dossiers candidats.
@@ -191,9 +218,9 @@ pub fn scan(roots: &[Root], opts: &ScanOptions) -> FolderIndex {
     let mut size_entries = 0usize;
 
     for (ri, root) in roots.iter().enumerate() {
-        // pile : (chemin, profondeur, racines des ancêtres)
-        let mut stack: Vec<(PathBuf, u16, Vec<String>)> = vec![(root.path.clone(), 0, Vec::new())];
-        while let Some((dir, depth, ancestors)) = stack.pop() {
+        // pile : (chemin, profondeur, racines des ancêtres, dans un dossier fabriqué)
+        let mut stack: Vec<(PathBuf, u16, Vec<String>, bool)> = vec![(root.path.clone(), 0, Vec::new(), false)];
+        while let Some((dir, depth, ancestors, in_generated)) = stack.pop() {
             if index.folders.len() >= opts.max_folders {
                 break;
             }
@@ -260,6 +287,7 @@ pub fn scan(roots: &[Root], opts: &ScanOptions) -> FolderIndex {
             };
 
             let recent_names: Vec<String> = files.iter().take(MAX_RECENT_NAMES).map(|f| f.0.clone()).collect();
+            let is_generated = in_generated || (depth > 0 && is_machine_dir_name(&name));
             index.by_path.insert(key, index.folders.len());
             index.folders.push(FolderInfo {
                 path: dir.clone(),
@@ -273,6 +301,7 @@ pub fn scan(roots: &[Root], opts: &ScanOptions) -> FolderIndex {
                 file_count: files.len() as u32,
                 modified_secs: dir_mtime.max(newest_file),
                 is_code_project: is_code && depth > 0,
+                is_generated,
             });
 
             if (is_code && depth > 0) || depth as usize >= opts.max_depth {
@@ -284,7 +313,7 @@ pub fn scan(roots: &[Root], opts: &ScanOptions) -> FolderIndex {
             }
             subdirs.sort();
             for sd in subdirs.into_iter().rev() {
-                stack.push((sd, depth + 1, child_ancestors.clone()));
+                stack.push((sd, depth + 1, child_ancestors.clone(), is_generated));
             }
         }
     }
@@ -360,6 +389,8 @@ impl FolderIndex {
                     file_count: 0,
                     modified_secs: now_secs,
                     is_code_project: false,
+                    // Choisi par l'utilisateur : jamais considéré comme fabriqué.
+                    is_generated: false,
                 });
                 self.folders.len() - 1
             }

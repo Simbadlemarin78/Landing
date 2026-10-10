@@ -126,7 +126,8 @@ fn run_pass(core: &Core) {
     let mut cache: HashMap<String, CacheEntry> = HashMap::new();
     let folders: Vec<(PathBuf, u64)> = {
         let idx = core.index.read().unwrap();
-        let mut v: Vec<(PathBuf, u64)> = idx.folders.iter().filter(|f| !f.is_code_project).map(|f| (f.path.clone(), f.modified_secs)).collect();
+        let mut v: Vec<(PathBuf, u64)> =
+            idx.folders.iter().filter(|f| !f.is_code_project && !f.is_generated).map(|f| (f.path.clone(), f.modified_secs)).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1)); // dossiers actifs d'abord
         v
     };
