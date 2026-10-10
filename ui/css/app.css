@@ -147,6 +147,7 @@ body.popup { overflow: hidden; }
 }
 .row:hover { background: var(--surface-2); }
 .row .row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more-rows { padding: 8px 14px 10px 54px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
 .row .row-dest { color: var(--muted); font-size: 12.5px; white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
 
 .card { padding: 12px 14px 14px; }
@@ -512,6 +513,21 @@ body.history { min-height: 100vh; }
   .entry .where { grid-column: 2 / 4; grid-row: 2; }
   .history-head, .history-body { padding-left: 16px; padding-right: 16px; }
 }
+
+/* Bandeau : ce qui traîne dans Téléchargements */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 18px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-m);
+  border: 1px solid color-mix(in srgb, var(--sign-strong) 55%, var(--line));
+  background: color-mix(in srgb, var(--sign) 10%, var(--surface));
+}
+.banner-text { flex: 1; min-width: 0; }
+.banner-text p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+.banner .split { margin-top: 8px; }
 
 /* Chiffres de l'historique */
 .stats {

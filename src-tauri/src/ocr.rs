@@ -26,13 +26,22 @@ pub fn supports_image(ext: &str) -> bool {
 
 /// Pages d'un PDF scanné lues au maximum.
 const PDF_PAGES: u32 = 3;
+/// Côté le plus long d'une image soumise à l'OCR (pixels) : au-delà, la lecture
+/// devient lente sans gagner en qualité (une page A4 à 240 points par pouce fait
+/// environ 1 985 × 2 800 pixels).
+const MAX_SIDE: u32 = 2400;
+/// Largeur de rendu d'une page de PDF scanné.
+const PDF_RENDER_WIDTH: f64 = 1800.0;
 
 /// Texte d'une image (`None` si l'OCR est désactivé, indisponible ou sans résultat).
 pub fn image_text(path: &Path) -> Option<String> {
     if !enabled() {
         return None;
     }
-    keep(imp::image_text(path), path)
+    let t = std::time::Instant::now();
+    let r = imp::image_text(path);
+    crate::info!("OCR de l'image en {} ms", t.elapsed().as_millis());
+    keep(r, path)
 }
 
 /// Texte d'un PDF sans couche texte (scan), d'après le rendu de ses premières pages.
@@ -40,7 +49,10 @@ pub fn pdf_text(path: &Path) -> Option<String> {
     if !enabled() {
         return None;
     }
-    keep(imp::pdf_text(path, PDF_PAGES), path)
+    let t = std::time::Instant::now();
+    let r = imp::pdf_text(path, PDF_PAGES);
+    crate::info!("OCR du PDF en {} ms", t.elapsed().as_millis());
+    keep(r, path)
 }
 
 fn keep(r: Result<String, String>, path: &Path) -> Option<String> {
@@ -74,6 +86,8 @@ mod imp {
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{IRandomAccessStream, InMemoryRandomAccessStream};
     use windows::Storage::{FileAccessMode, StorageFile};
+
+    use super::PDF_RENDER_WIDTH;
 
     type R<T> = windows::core::Result<T>;
 
@@ -123,7 +137,7 @@ mod imp {
 
     fn engine() -> Result<(OcrEngine, u32), String> {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| format!("aucune langue de reconnaissance installée ({e})"))?;
-        let max_dim = OcrEngine::MaxImageDimension().unwrap_or(2600).max(800);
+        let max_dim = OcrEngine::MaxImageDimension().unwrap_or(super::MAX_SIDE).clamp(800, super::MAX_SIDE);
         Ok((engine, max_dim))
     }
 
@@ -146,8 +160,15 @@ mod imp {
             let mut out = String::new();
             for i in 0..doc.PageCount()?.min(max_pages) {
                 let page = doc.GetPage(i)?;
-                // Rendu vers 240 points par pouce : assez fin pour l'OCR, assez léger.
-                let width = (page.Size()?.Width as f64 * 2.5).clamp(800.0, max_dim as f64) as u32;
+                // Largeur fixe (~220 points par pouce pour une page A4), quelle que soit la
+                // taille déclarée de la page : un scan déclare souvent des pages immenses.
+                let size = page.Size()?;
+                let ratio = if size.Width > 0.0 { (size.Height / size.Width) as f64 } else { 1.414 };
+                let mut width = PDF_RENDER_WIDTH;
+                if width * ratio > max_dim as f64 {
+                    width = max_dim as f64 / ratio;
+                }
+                let width = width.max(400.0) as u32;
                 let options = PdfPageRenderOptions::new()?;
                 options.SetDestinationWidth(width)?;
                 let stream = InMemoryRandomAccessStream::new()?;

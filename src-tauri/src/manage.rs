@@ -41,6 +41,70 @@ pub fn get_stats(core: State<'_, Core>, days: Option<u32>) -> StatsView {
 }
 
 // ---------------------------------------------------------------------------
+// Grand ménage de Téléchargements
+// ---------------------------------------------------------------------------
+
+/// Fichiers rangés par lot lors d'un ménage (les plus récents d'abord).
+const TIDY_BATCH: usize = 150;
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadsStatus {
+    /// Fichiers qui traînent dans Téléchargements, pas encore dans la file.
+    pub waiting: usize,
+    /// Fichiers déjà dans la file « à ranger ».
+    pub queued: usize,
+    pub tidying: bool,
+}
+
+#[tauri::command]
+pub fn downloads_status(core: State<'_, Core>) -> DownloadsStatus {
+    DownloadsStatus {
+        waiting: core.waiting_downloads().len(),
+        queued: core.queue.lock().unwrap().len(),
+        tidying: core.tidying.load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+/// Ouvre la fenêtre de rangement sur toute la file (fichiers mis de côté compris).
+#[tauri::command]
+pub fn show_queue(app: AppHandle) {
+    crate::commands::open_queue(&app);
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TidyProgress {
+    done: usize,
+    total: usize,
+}
+
+/// Analyse les fichiers qui traînent dans Téléchargements, puis ouvre la fenêtre de
+/// rangement sur toute la file. Rien n'est déplacé sans un clic.
+#[tauri::command]
+pub fn tidy_downloads(app: AppHandle, core: State<'_, Core>) -> usize {
+    use std::sync::atomic::Ordering;
+    let core: Core = core.inner().clone();
+    if core.tidying.swap(true, Ordering::SeqCst) {
+        return 0;
+    }
+    let files: Vec<PathBuf> = core.waiting_downloads().into_iter().take(TIDY_BATCH).collect();
+    let total = files.len();
+    crate::info!("grand ménage : {total} fichiers à analyser");
+    std::thread::spawn(move || {
+        for (i, p) in files.iter().enumerate() {
+            // Mis de côté : pas de fenêtre pour chacun, on ouvre la file à la fin.
+            core.analyze_and_enqueue(p, "update", true);
+            let _ = app.emit("tidy-progress", TidyProgress { done: i + 1, total });
+        }
+        core.tidying.store(false, Ordering::SeqCst);
+        let _ = app.emit("tidy-progress", TidyProgress { done: total, total });
+        crate::commands::open_queue(&app);
+    });
+    total
+}
+
+// ---------------------------------------------------------------------------
 // Règles automatiques
 // ---------------------------------------------------------------------------
 

@@ -196,6 +196,32 @@ pub fn stems(s: &str) -> Vec<String> {
     out
 }
 
+/// Mots d'un nom de fichier qui disent d'où vient le fichier (appareil, application),
+/// pas de quoi il parle : `WhatsApp Image`, `IMG`, `Screenshot`, `Capture d'écran`.
+const DEVICE_WORDS: &[&str] = &[
+    "whatsapp", "whats", "what", "app", "img", "image", "photo", "pxl", "dcim", "vid", "screenshot", "screen",
+    "capture", "ecran", "camscanner", "scanner", "snapchat", "snap", "telegram", "messenger", "instagram",
+    "facebook", "ptt", "signal",
+];
+
+/// Mot d'appareil ou d'application (`WhatsApp`, `IMG`, `Capture`…), sans accents ni majuscules exigés.
+pub fn is_device_word(word: &str) -> bool {
+    let st = stem(&fold(word));
+    DEVICE_WORDS.iter().any(|w| stem(w) == st)
+}
+
+/// Poids d'un mot du nom de fichier pour comparer avec les dossiers : les mots
+/// d'appareil et les années pèsent peu, les mots de sujet pèsent pleinement.
+pub fn name_term_weight(stem_: &str) -> f32 {
+    if is_year(stem_) {
+        0.35
+    } else if DEVICE_WORDS.iter().any(|w| stem(w) == stem_) {
+        0.2
+    } else {
+        1.0
+    }
+}
+
 /// Met la première lettre en majuscule.
 pub fn capitalize_first(s: &str) -> String {
     let mut chars = s.chars();

@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use crate::kind::FileKind;
 use crate::naming::split_name;
 use crate::scan::{path_key, FolderIndex, FolderInfo, RootRole};
-use crate::text::{stem, stems, Keyword};
+use crate::text::{name_term_weight, stem, stems, Keyword};
 use crate::zone::{brand_of, source_keys_for_host};
 
 const W_SOURCE: f32 = 6.0;
@@ -479,12 +479,28 @@ fn similar_file(index: &FolderIndex, sig: &FileSignals, f: &FolderInfo) -> Optio
     let mut best: Option<(f32, &String)> = None;
     for name in &f.recent_names {
         let (st, _) = split_name(name);
-        let shared: f32 = stems(&st).iter().filter(|s| sig.stems.contains(s)).map(|s| index.idf_of(s)).sum();
+        let shared: f32 = stems(&st).iter().filter(|s| sig.stems.contains(s)).map(|s| index.idf_of(s) * name_term_weight(s)).sum();
         if shared > best.map(|b| b.0).unwrap_or(0.0) {
             best = Some((shared, name));
         }
     }
     best.filter(|(w, _)| *w >= 1.0).map(|(_, n)| n.clone())
+}
+
+/// Part de l'information du nom portée par des mots de sujet (0 à 1) : faible pour
+/// `WhatsApp Scan 2024-12-20`, pleine pour `Facture EDF octobre`.
+fn name_informativeness(index: &FolderIndex, stems: &[String]) -> f32 {
+    let (mut num, mut den) = (0.0, 0.0);
+    for s in stems {
+        let idf = index.idf_of(s);
+        num += idf * name_term_weight(s);
+        den += idf;
+    }
+    if den > 0.0 {
+        num / den
+    } else {
+        1.0
+    }
 }
 
 fn learned_terms(index: &FolderIndex, map: &HashMap<String, Counter>, terms: &[(String, f32)], key: &str) -> f32 {
@@ -541,9 +557,13 @@ fn score_folder(
         });
     }
 
-    // 2. Nom du fichier ↔ dossier
+    // 2. Nom du fichier ↔ dossier (atténué si le nom ne dit que l'appareil et la date)
+    let name_info = name_informativeness(index, &sig.stems);
     let (lex, lex_label, lex_files, matched) = match info {
-        Some(f) => lexical(index, &name_terms, f),
+        Some(f) => {
+            let (l, ll, lf, m) = lexical(index, &name_terms, f);
+            (l * name_info, ll * name_info, lf * name_info, m)
+        }
         None => (0.0, 0.0, 0.0, Vec::new()),
     };
     if lex > 0.15 && !matched.is_empty() {
@@ -576,7 +596,7 @@ fn score_folder(
     }
 
     // 5. Apprentissage
-    let lstems = learned_terms(index, &learned.by_stem, &name_terms, &key);
+    let lstems = learned_terms(index, &learned.by_stem, &name_terms, &key) * name_info;
     let lcontent = learned_terms(index, &learned.by_content, &content_terms, &key);
     let lext = Learned::prob(learned.by_ext.get(&sig.ext), &key);
     if lstems > 0.15 || lcontent > 0.2 {
@@ -950,6 +970,32 @@ mod tests {
         let s = suggest(&idx, &Learned::default(), &ci, &sig, NOW, 3);
         assert_eq!(names(&s, t.path())[0], "Documents/PSC");
         assert!(matches!(&s.folders[0].reasons[0], Reason::SimilarContent(w) if w.contains(&"drones".to_string())));
+    }
+
+    #[test]
+    fn device_names_do_not_beat_content() {
+        // Un scan WhatsApp d'un sujet de maths : le dossier plein de photos WhatsApp ne
+        // doit pas passer devant le dossier de maths dont le contenu ressemble.
+        let t = TempDir::new("device");
+        for f in [
+            "Images/Stage Lyon/WhatsApp Image 2026-10-05 at 17.58.12.jpeg",
+            "Images/Stage Lyon/WhatsApp Image 2026-10-05 at 18.02.40.jpeg",
+            "Documents/Maths/DS/DS09/Sujet DS09.pdf",
+        ] {
+            t.file(f, b"x");
+        }
+        let roots = vec![
+            Root { path: t.path().join("Documents"), role: RootRole::Documents },
+            Root { path: t.path().join("Images"), role: RootRole::Pictures },
+        ];
+        let idx = scan(&roots, &ScanOptions::default());
+        let mut ci = ContentIndex::default();
+        let maths = keywords("suite série intégrale fonction dérivée groupe ordre éléments anneau cardinal", 25);
+        ci.set_folder(&t.path().join("Documents/Maths/DS/DS09"), maths.iter().map(|k| (k.stem.clone(), k.weight)).collect());
+        let sig = FileSignals::new("WhatsApp Scan 2024-12-20 at 17.17.10 (1).pdf", Some("mail.yahoo.com"))
+            .with_content(keywords("Soit G un groupe fini. Démontrer que l'ordre de tout élément divise le cardinal du groupe. Anneaux et entiers.", 30));
+        let s = suggest(&idx, &Learned::default(), &ci, &sig, NOW, 3);
+        assert_eq!(names(&s, t.path())[0], "Documents/Maths/DS/DS09");
     }
 
     #[test]

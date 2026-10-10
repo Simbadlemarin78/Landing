@@ -120,6 +120,11 @@ export async function invoke(cmd, args) {
       return scenario === "empty"
         ? { days: 30, recent: zeroStats(), allTime: zeroStats() }
         : { days: 30, recent: { filed: 42, first: 32, otherSuggestion: 5, newFolder: 3, browsed: 2, firstName: 30, automatic: 6, trashed: 4, undone: 1 }, allTime: zeroStats() };
+    case "downloads_status":
+      return scenario === "empty" ? { waiting: 0, queued: 0, tidying: false } : { waiting: 37, queued: 0, tidying: false };
+    case "tidy_downloads":
+      setTimeout(() => emit("tidy-progress", { done: 12, total: 37 }), 50);
+      return 37;
     case "get_rules":
       return scenario === "empty" ? [] : rules;
     case "set_rule_enabled":

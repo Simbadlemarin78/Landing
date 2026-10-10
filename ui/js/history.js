@@ -185,12 +185,68 @@ function renderStats(s) {
     <p class="stats-hint">${esc(t.statsHint)}</p>`;
 }
 
+/** @typedef {{ waiting: number, queued: number, tidying: boolean }} DownloadsStatus */
+
+/** @type {{ done: number, total: number } | null} */
+let tidy = null;
+
+/** @param {DownloadsStatus} d */
+function renderTidy(d) {
+  const el = $("tidy");
+  if (query) {
+    el.innerHTML = "";
+    return;
+  }
+  if (tidy && tidy.done < tidy.total) {
+    const pct = Math.round((tidy.done / Math.max(1, tidy.total)) * 100);
+    el.innerHTML = `
+      <div class="banner" role="status">
+        <div class="banner-text"><strong>${esc(t.tidyRunning(tidy.done, tidy.total))}</strong>
+          <div class="split"><span class="s-first" style="width:${pct}%"></span></div></div>
+      </div>`;
+    return;
+  }
+  if (d.waiting > 0) {
+    el.innerHTML = `
+      <div class="banner">
+        <div class="banner-text"><strong>${esc(t.tidyTitle(d.waiting))}</strong><p>${esc(t.tidyBody)}</p></div>
+        <button class="btn btn-primary" data-act="tidy">${esc(t.tidyGo)}</button>
+      </div>`;
+    return;
+  }
+  if (d.queued > 0) {
+    el.innerHTML = `
+      <div class="banner">
+        <div class="banner-text"><strong>${esc(t.queuedTitle(d.queued))}</strong></div>
+        <button class="btn btn-secondary" data-act="show-queue">${esc(t.queuedGo)}</button>
+      </div>`;
+    return;
+  }
+  el.innerHTML = "";
+}
+
 async function loadHistory() {
-  const [fresh, stats] = await Promise.all([invoke("get_history", { query, limit: 500 }), invoke("get_stats", { days: 30 })]);
+  const [fresh, stats, dl] = await Promise.all([
+    invoke("get_history", { query, limit: 500 }),
+    invoke("get_stats", { days: 30 }),
+    invoke("downloads_status"),
+  ]);
   entries = /** @type {Entry[]} */ (fresh);
+  renderTidy(/** @type {DownloadsStatus} */ (dl));
   renderStats(/** @type {any} */ (stats));
   renderHistory();
 }
+
+$("tidy").addEventListener("click", async (ev) => {
+  const act = /** @type {HTMLElement} */ (ev.target).closest("[data-act]")?.getAttribute("data-act");
+  if (act === "tidy") {
+    /** @type {number} */
+    const total = await invoke("tidy_downloads");
+    if (total) tidy = { done: 0, total };
+    await loadHistory();
+  }
+  if (act === "show-queue") await invoke("show_queue");
+});
 
 let debounce = 0;
 search.addEventListener("input", () => {
@@ -476,6 +532,19 @@ async function main() {
     if (tab === "settings") await loadSettings();
   });
   await listen("show-tab", (e) => showTab(String(e.payload ?? "history")));
+  await listen("tidy-progress", async (e) => {
+    tidy = /** @type {{ done: number, total: number }} */ (e.payload);
+    if (tab !== "history") return;
+    if (tidy.done >= tidy.total) {
+      tidy = null;
+      await loadHistory();
+    } else {
+      renderTidy({ waiting: 0, queued: 0, tidying: true });
+    }
+  });
+  await listen("queue-changed", () => {
+    if (tab === "history" && !tidy) invoke("downloads_status").then((d) => renderTidy(/** @type {DownloadsStatus} */ (d)));
+  });
   // Après un rechargement (changement de langue), on garde l'onglet affiché.
   const initial = location.hash.replace("#", "") || /** @type {any} */ (window).__LANDING_TAB || "history";
   await showTab(initial);

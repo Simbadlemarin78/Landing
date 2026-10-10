@@ -440,13 +440,22 @@ pub fn is_gibberish_word(word: &str) -> bool {
     vowels == 0 || ((vowels as f32) / (letters.len() as f32) < 0.2 && max_run >= 5)
 }
 
-/// Nom qui ne dit rien du contenu : générique, tapé au hasard ou identifiant technique.
+/// Nom qui ne dit rien du contenu : générique, tapé au hasard, identifiant technique,
+/// ou seulement l'appareil et la date (`WhatsApp Image 2026-10-05 at 17.58.12`).
 pub fn is_meaningless_stem(stem: &str) -> bool {
     if is_generic_stem(stem) {
         return true;
     }
-    let words: Vec<String> = crate::text::split_words(stem).into_iter().filter(|w| w.chars().any(|c| c.is_alphabetic())).collect();
-    !words.is_empty() && words.iter().all(|w| is_gibberish_word(w) || GENERIC_WORDS.contains(&fold(w).as_str()))
+    // Mots porteurs de lettres, hors lettres isolées (« d » de « d'écran »).
+    let words: Vec<String> = crate::text::split_words(stem)
+        .into_iter()
+        .filter(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+        .collect();
+    !words.is_empty()
+        && words.iter().all(|w| {
+            let f = fold(w);
+            is_gibberish_word(w) || GENERIC_WORDS.contains(&f.as_str()) || crate::text::is_device_word(w) || crate::text::is_stopword(&f)
+        })
 }
 
 /// Début de ligne qui n'introduit pas un titre (formules, mentions, adresses).
@@ -483,6 +492,16 @@ pub fn title_from_text(text: &str) -> Option<String> {
         let mut score = 3.0 - i as f32 * 0.15 + (counts[l].saturating_sub(1)).min(5) as f32 * 1.5;
         if l.ends_with('.') || l.ends_with(',') || l.ends_with(':') || l.ends_with(';') {
             score -= 2.0;
+        }
+        // Une ligne qui commence par une minuscule continue une phrase : ce n'est pas un titre.
+        if l.chars().next().map(|c| c.is_lowercase()).unwrap_or(false) {
+            score -= 2.5;
+        }
+        // Une phrase faite surtout de mots vides (« de la », « que le »…) non plus.
+        let toks: Vec<String> = l.split_whitespace().map(fold).collect();
+        let empty = toks.iter().filter(|t| crate::text::is_stopword(t.trim_matches(|c: char| !c.is_alphanumeric()))).count();
+        if words >= 5 && empty * 2 > words {
+            score -= 1.0;
         }
         if best.map(|b| score > b.0).unwrap_or(true) {
             best = Some((score, l));
@@ -634,6 +653,12 @@ mod tests {
         assert!(!is_meaningless_stem("TD3"));
         assert!(is_meaningless_stem("document (3)"));
         assert!(!is_meaningless_stem("Facture EDF"));
+        // L'appareil et la date seulement : le contenu dira mieux.
+        assert!(is_meaningless_stem("WhatsApp Image 2026-10-05 at 17.58.12"));
+        assert!(is_meaningless_stem("WhatsApp Scan 2024-12-20 at 17.17.10 (1)"));
+        assert!(is_meaningless_stem("Capture d'écran 2026-10-10 221530"));
+        assert!(is_meaningless_stem("PXL_20261009_181502123"));
+        assert!(!is_meaningless_stem("Capture budget voyage"));
 
         let text = "ACV Biométhane — Fiche ISDND\n\nETUDE DE CAS - ACV DU BIOMETHANE\n\nFiche filière : Installations de Stockage\n\
                     Périmètre et définition (rappel)\nCasiers d'enfouissement de déchets non dangereux ; la dégradation.\n\
@@ -655,6 +680,22 @@ mod tests {
         let t = title_from_text(ticket);
         assert!(t.as_deref().map(|t| !t.starts_with("This is") && !t.starts_with("Voucher")).unwrap_or(true), "{t:?}");
         assert_eq!(title_from_text(""), None);
+    }
+
+    #[test]
+    fn titles_from_scans_skip_sentence_fragments() {
+        // Texte lu par OCR : la première ligne continue une phrase de la page précédente.
+        let ocr = "le résultat de la dernière question de la partie 3\nDevoir surveillé n°9\nExercice 1. Soit G un groupe fini.\n";
+        assert_eq!(title_from_text(ocr).as_deref(), Some("Devoir surveillé n°9"));
+    }
+
+    #[test]
+    fn device_names_take_the_content_title() {
+        let ctx = NameContext { content_title: Some("Billet de train - Paris Lyon".into()), ..Default::default() };
+        assert_eq!(propose_names("Capture d'écran 2026-10-10 221530.png", &ctx)[0], "Billet de train - Paris Lyon");
+        // Sans contenu, le nom reste celui de l'appareil, nettoyé.
+        let none = NameContext::default();
+        assert!(propose_names("WhatsApp Image 2026-10-05 at 17.58.12.jpeg", &none)[0].contains("WhatsApp"));
     }
 
     #[test]

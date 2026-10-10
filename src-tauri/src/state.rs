@@ -205,6 +205,8 @@ pub struct AppCore {
     pub rules: Mutex<RulesFile>,
     /// Règles proposées, en attente d'une réponse (clé du déclencheur → proposition).
     pub proposals: Mutex<HashMap<String, RuleProposalView>>,
+    /// Grand ménage de Téléchargements en cours.
+    pub tidying: AtomicBool,
     next_id: AtomicU64,
 }
 
@@ -232,6 +234,7 @@ impl AppCore {
             dismissed: Mutex::new(HashSet::new()),
             rules: Mutex::new(rules),
             proposals: Mutex::new(HashMap::new()),
+            tidying: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
         })
     }
@@ -308,6 +311,23 @@ impl AppCore {
 
     pub fn is_dismissed(&self, p: &Path) -> bool {
         self.dismissed.lock().unwrap().contains(&key(p))
+    }
+
+    /// Fichiers qui traînent dans Téléchargements (hors file, hors fichiers laissés
+    /// exprès, hors téléchargements en cours), du plus récent au plus ancien.
+    pub fn waiting_downloads(&self) -> Vec<PathBuf> {
+        let dir = self.downloads();
+        let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                    .filter(|e| !landing_core::download::is_ignored_name(&e.file_name().to_string_lossy()))
+                    .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (t, e.path())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        files.into_iter().map(|(_, p)| p).filter(|p| !self.is_queued(p) && !self.is_dismissed(p)).collect()
     }
 
     // -----------------------------------------------------------------------

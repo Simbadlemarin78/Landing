@@ -130,6 +130,13 @@ const fr = {
   autoBy: (label) => `Règle : ${label}`,
   rulePaused: (label) => `Annulé. La règle « ${label} » est en pause.`,
   welcomeAutostart: "Lancer Landing au démarrage de Windows",
+  moreFiles: (n) => (n > 1 ? `et ${n} autres fichiers` : "et 1 autre fichier"),
+  tidyTitle: (n) => (n > 1 ? `${n} fichiers traînent dans Téléchargements` : "1 fichier traîne dans Téléchargements"),
+  tidyBody: "Landing te les propose un par un, avec un dossier pour chacun. Rien ne bouge sans ton accord.",
+  tidyGo: "Les ranger maintenant",
+  tidyRunning: (d, n) => `Lecture de tes téléchargements : ${d} sur ${n}`,
+  queuedTitle: (n) => (n > 1 ? `${n} fichiers attendent d'être rangés` : "1 fichier attend d'être rangé"),
+  queuedGo: "Les ranger",
 };
 
 const en = {
@@ -256,6 +263,13 @@ const en = {
   autoBy: (label) => `Rule: ${label}`,
   rulePaused: (label) => `Undone. The “${label}” rule is paused.`,
   welcomeAutostart: "Start Landing with Windows",
+  moreFiles: (n) => (n > 1 ? `and ${n} more files` : "and 1 more file"),
+  tidyTitle: (n) => (n > 1 ? `${n} files are lying around in Downloads` : "1 file is lying around in Downloads"),
+  tidyBody: "Landing suggests a folder for each one, one by one. Nothing moves without your OK.",
+  tidyGo: "File them now",
+  tidyRunning: (d, n) => `Reading your downloads: ${d} of ${n}`,
+  queuedTitle: (n) => (n > 1 ? `${n} files are waiting to be filed` : "1 file is waiting to be filed"),
+  queuedGo: "File them",
 };
 
 /** @param {number} bytes @param {string} lang */

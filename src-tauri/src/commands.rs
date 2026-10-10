@@ -309,23 +309,7 @@ pub async fn trash_item(core: State<'_, Core>, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn try_recent(core: State<'_, Core>, count: usize) -> usize {
     let core: Arc<AppCore> = core.inner().clone();
-    let dir = core.downloads();
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
-                .filter(|e| !landing_core::download::is_ignored_name(&e.file_name().to_string_lossy()))
-                .filter_map(|e| e.metadata().ok().and_then(|m| m.modified().ok()).map(|t| (t, e.path())))
-                .collect()
-        })
-        .unwrap_or_default();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-    let picked: Vec<PathBuf> = files
-        .into_iter()
-        .map(|(_, p)| p)
-        .filter(|p| !core.is_queued(p) && !core.is_dismissed(p))
-        .take(count)
-        .collect();
+    let picked: Vec<PathBuf> = core.waiting_downloads().into_iter().take(count).collect();
     let n = picked.len();
     std::thread::spawn(move || {
         for p in picked {

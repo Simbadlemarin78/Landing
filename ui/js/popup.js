@@ -364,6 +364,9 @@ function renderRow(item) {
     </button>`;
 }
 
+/** Fichiers repliés affichés sous la carte active ; au-delà, un simple compteur. */
+const MAX_ROWS = 4;
+
 function render() {
   view = "queue";
   if (!items.length) return;
@@ -380,7 +383,8 @@ function render() {
       ${renderAutoNotes()}
       ${renderProposal()}
       ${renderCard(active)}
-      ${others.map(renderRow).join("")}
+      ${others.slice(0, MAX_ROWS).map(renderRow).join("")}
+      ${others.length > MAX_ROWS ? `<div class="more-rows">${esc(t.moreFiles(others.length - MAX_ROWS))}</div>` : ""}
     </div>`;
   paintTimer(!timer.running);
   if (timer.running) {
