@@ -92,7 +92,7 @@ impl FileKind {
             FileKind::Video => &["video", "film", "movie", "clip", "rush", "montage"],
             FileKind::Audio => &["musique", "music", "audio", "son", "podcast", "enregistrement", "sound"],
             FileKind::Archive => &["archive", "zip", "backup", "sauvegarde"],
-            FileKind::Installer => &["installeur", "installer", "setup", "logiciel", "software", "programme"],
+            FileKind::Installer => &["installeur", "installer", "setup", "logiciel", "software"],
             FileKind::Spreadsheet => &["tableur", "excel", "budget", "compta", "comptabilite", "data", "donnee"],
             FileKind::Presentation => &["presentation", "slide", "diapo", "powerpoint", "pitch", "deck"],
             FileKind::Ebook => &["livre", "book", "ebook", "lecture", "bibliotheque", "library"],

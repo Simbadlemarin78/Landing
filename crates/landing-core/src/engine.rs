@@ -379,15 +379,26 @@ pub struct Suggestions {
     pub confident: bool,
 }
 
-/// Affinité entre un type de fichier et un dossier (« Photos » pour une image).
+/// Affinité entre un type de fichier et un dossier (« Photos » pour une image) :
+/// pleine si le nom du dossier ne parle que de ce type, partielle s'il parle aussi
+/// d'autre chose (« Programmes de colle » n'est pas un dossier d'installeurs).
 fn kind_affinity(kind: FileKind, f: &FolderInfo) -> f32 {
     let words = kind.affinity_words();
     if words.is_empty() {
         return 0.0;
     }
-    let hit = f.name_stems.iter().chain(f.ancestor_stems.iter()).any(|s| words.iter().any(|w| stem(w) == *s));
-    if hit {
-        1.0
+    let is_kind_word = |s: &String| words.iter().any(|w| stem(w) == *s);
+    let in_name = f.name_stems.iter().filter(|s| is_kind_word(s)).count();
+    if in_name > 0 {
+        let others = f.name_stems.iter().filter(|s| !is_kind_word(s) && !s.chars().all(|c| c.is_ascii_digit())).count();
+        return match others {
+            0 => 1.0,
+            1 => 0.6,
+            _ => 0.35,
+        };
+    }
+    if f.ancestor_stems.iter().any(is_kind_word) {
+        0.5
     } else {
         0.0
     }
@@ -630,7 +641,8 @@ fn score_folder(
     if let Some(f) = info {
         let age_days = now_secs.saturating_sub(f.modified_secs) as f32 / 86_400.0;
         habit += W_ACTIVITY * (-age_days / 60.0).exp();
-        if f.depth == 0 {
+        // Racine, ou dossier au nom de racine (« Documents » dans OneDrive) : trop vague.
+        if f.depth == 0 || (!f.name_stems.is_empty() && f.name_stems.iter().all(|s| crate::scan::is_generic_root_stem(s))) {
             penalty += 0.3;
         }
         if f.is_code_project {
@@ -766,9 +778,19 @@ pub fn suggest(
 
     // Deux copies d'un même dossier (Bureau local et Bureau dans OneDrive) : une seule
     // proposition, la plus active, pour ne pas gaspiller une place.
+    // « Desktop » (dossier système) et « Bureau » (copie dans OneDrive) sont le même nom.
+    let canon = |n: &str| -> String {
+        let f = crate::text::fold(n);
+        match f.as_str() {
+            "desktop" => "bureau".to_string(),
+            "pictures" => "images".to_string(),
+            "music" => "musique".to_string(),
+            _ => f,
+        }
+    };
     let twin_key = |p: &Path| -> String {
-        let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let parent = p.parent().and_then(|q| q.file_name()).map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let name = p.file_name().map(|n| canon(&n.to_string_lossy())).unwrap_or_default();
+        let parent = p.parent().and_then(|q| q.file_name()).map(|n| canon(&n.to_string_lossy())).unwrap_or_default();
         format!("{parent}/{name}")
     };
     let activity = |p: &Path| index.find(p).map(|i| index.folders[i].modified_secs).unwrap_or(0);
@@ -1075,6 +1097,34 @@ mod tests {
         let s = go(&idx, &Learned::default(), &FileSignals::new("Résultat scolaire 2026.pdf", None));
         let n = names(&s, t.path());
         assert_eq!(n.iter().filter(|p| p.ends_with("Administratif/Résultat scolaire")).count(), 1, "{n:?}");
+    }
+
+    #[test]
+    fn twins_across_desktop_and_onedrive_bureau() {
+        let t = TempDir::new("twins2");
+        for f in ["Desktop/Tableau/a.mp4", "OneDrive/Bureau/Tableau/b.mp4"] {
+            t.file(f, b"x");
+        }
+        let roots = vec![
+            Root { path: t.path().join("Desktop"), role: RootRole::Desktop },
+            Root { path: t.path().join("OneDrive"), role: RootRole::Cloud },
+        ];
+        let idx = scan(&roots, &ScanOptions::default());
+        let s = go(&idx, &Learned::default(), &FileSignals::new("tableau_8108762.mp4", None));
+        let n = names(&s, t.path());
+        assert_eq!(n.iter().filter(|p| p.ends_with("Tableau")).count(), 1, "{n:?}");
+    }
+
+    #[test]
+    fn kind_affinity_needs_a_folder_about_that_kind() {
+        let t = TempDir::new("kinds");
+        for f in ["Documents/Programmes de colle/colle1.pdf", "Documents/Logiciels/old.msi"] {
+            t.file(f, b"x");
+        }
+        let roots = vec![Root { path: t.path().join("Documents"), role: RootRole::Documents }];
+        let idx = scan(&roots, &ScanOptions::default());
+        let colle = idx.folders.iter().find(|f| f.path.ends_with("Programmes de colle")).unwrap();
+        assert!(kind_affinity(FileKind::Installer, colle) < 0.5);
     }
 
     #[test]

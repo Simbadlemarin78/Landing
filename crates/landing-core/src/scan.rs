@@ -150,7 +150,7 @@ const GENERIC_ROOT_STEMS: &[&str] = &[
     "musique", "onedrive", "dropbox", "google", "drive", "icloud", "personnel", "personal", "user",
 ];
 
-fn is_generic_root_stem(s: &str) -> bool {
+pub fn is_generic_root_stem(s: &str) -> bool {
     GENERIC_ROOT_STEMS.iter().any(|w| crate::text::stem(w) == s)
 }
 

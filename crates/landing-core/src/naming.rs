@@ -67,6 +67,34 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Encodage d'URL dont les `%` sont devenus des `_` :
+/// `Chapitre_203_20_3A_20R_C3_A9visions` → `Chapitre 3 : Révisions`. On ne décode
+/// que si les indices sont nets (un espace encodé et un accent ou une ponctuation
+/// encodés), pour ne jamais abîmer `rapport_2023_2024`.
+fn underscore_decode(s: &str) -> Option<String> {
+    let up = s.to_ascii_uppercase();
+    let space = up.contains("_20");
+    let utf8 = ["_C3_", "_C2_", "_C5_", "_E2_"].iter().any(|p| up.contains(p));
+    let punct = ["_27", "_3A", "_2C", "_28", "_29", "_26", "_2B"].iter().any(|p| up.contains(p));
+    if !(space && (utf8 || punct)) {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut with_percent = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex2 = i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit();
+        if bytes[i] == b'_' && hex2 {
+            with_percent.push('%');
+        } else {
+            with_percent.push(bytes[i] as char);
+        }
+        i += 1;
+    }
+    let decoded = percent_decode(&with_percent);
+    (!decoded.contains('\u{FFFD}')).then_some(decoded)
+}
+
 /// Retire les marqueurs de doublon et de copie : `(1)`, ` - Copie`, `Copy of`…
 fn strip_copy_markers(s: &str) -> String {
     let mut t = s.trim().to_string();
@@ -312,7 +340,8 @@ pub fn sanitize_component(s: &str) -> String {
         .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
-            c if (c as u32) < 32 => ' ',
+            // Caractères de contrôle (y compris C1, U+0080–U+009F) et invisibles.
+            c if c.is_control() || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{FFFD}') => ' ',
             c => c,
         })
         .collect();
@@ -340,7 +369,7 @@ pub fn sanitize_component(s: &str) -> String {
 
 /// Nettoie la racine d'un nom de fichier, sans rien inventer.
 pub fn clean_stem(stem: &str, kind: FileKind) -> String {
-    let decoded = percent_decode(stem);
+    let decoded = underscore_decode(stem).unwrap_or_else(|| percent_decode(stem));
     let stripped = strip_copy_markers(&decoded);
 
     if let Some(device) = rewrite_device_name(&stripped, kind) {
@@ -398,6 +427,7 @@ const GENERIC_WORDS: &[&str] = &[
     "photo", "scan", "scanned", "numerisation", "untitled", "titre", "sans", "piece", "jointe",
     "attachment", "attachments", "export", "print", "impression", "sheet", "feuille", "new", "nouveau",
     "data", "output", "result", "resultat", "report", "temp", "test", "blob", "default", "index",
+    "readme", "lisezmoi",
 ];
 
 /// Mot qui, seul, ne dit rien du contenu (`document`, `scan`, `export`…).
@@ -463,13 +493,38 @@ const NOT_A_TITLE: &[&str] = &[
     "page ", "this is", "dear ", "bonjour", "madame", "monsieur", "objet", "ref ", "réf", "date", "tel", "tél",
     "http", "www", "copyright", "©", "imprim", "print", "généré", "generated", "voucher", "invoice no", "n°",
     "version", "draft", "brouillon", "confidentiel", "confidential", "sommaire", "table des matières", "contents",
+    "name", "nom :", "nom et prénom", "prénom", "email", "e-mail", "mail :", "phone", "téléphone", "address", "adresse",
 ];
+
+const MONTHS: &[&str] = &[
+    "janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre",
+    "decembre", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+    "november", "december",
+];
+
+/// Ligne de date (« Palaiseau, le 01 octobre 2025 », « 12 mars 2024 ») : pas un titre.
+/// « Rapport d'activité octobre 2025 », qui a d'autres mots, en reste un.
+fn is_date_line(line: &str) -> bool {
+    let words: Vec<String> = line.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(fold).collect();
+    let has_year = words.iter().any(|w| crate::text::is_year(w));
+    let has_month = words.iter().any(|w| MONTHS.contains(&w.as_str()));
+    let slashed = line.split_whitespace().any(|w| w.matches('/').count() == 2 && w.chars().filter(|c| c.is_ascii_digit()).count() >= 6);
+    if !(has_year && has_month) && !slashed {
+        return false;
+    }
+    let other = words
+        .iter()
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()) && !MONTHS.contains(&w.as_str()) && !matches!(w.as_str(), "le" | "er" | "the" | "of" | "du" | "fait" | "a"))
+        .count();
+    other <= 1
+}
 
 /// Titre probable d'un document d'après son texte : une ligne courte du début, de
 /// préférence répétée en en-tête de page (`ACV Biométhane — Fiche ISDND`).
 pub fn title_from_text(text: &str) -> Option<String> {
     use std::collections::HashMap;
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(600).collect();
+    // Titres Markdown : « # Berkeley Humanoid Lite » → « Berkeley Humanoid Lite ».
+    let lines: Vec<&str> = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).filter(|l| !l.is_empty()).take(600).collect();
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for l in &lines {
         *counts.entry(l).or_insert(0) += 1;
@@ -486,7 +541,7 @@ pub fn title_from_text(text: &str) -> Option<String> {
             continue;
         }
         let low = fold(l);
-        if NOT_A_TITLE.iter().any(|p| low.starts_with(&fold(p))) {
+        if NOT_A_TITLE.iter().any(|p| low.starts_with(&fold(p))) || is_date_line(l) {
             continue;
         }
         let mut score = 3.0 - i as f32 * 0.15 + (counts[l].saturating_sub(1)).min(5) as f32 * 1.5;
@@ -681,6 +736,26 @@ mod tests {
         let t = title_from_text(ticket);
         assert!(t.as_deref().map(|t| !t.starts_with("This is") && !t.starts_with("Voucher")).unwrap_or(true), "{t:?}");
         assert_eq!(title_from_text(""), None);
+    }
+
+    #[test]
+    fn decodes_underscore_url_encoding() {
+        assert_eq!(
+            clean("Chapitre_203_20_3A_20R_C3_A9visions_20d_27alg_C3_A8bre_20lin_C3_A9aire.pdf"),
+            "Chapitre 3 Révisions d'algèbre linéaire"
+        );
+        // Pas d'indice net : on ne touche à rien.
+        assert_eq!(clean("rapport_2023_2024.pdf"), "Rapport 2023 2024");
+        assert_eq!(clean("photo_20ans_C3.jpg"), "Photo 20ans C3");
+    }
+
+    #[test]
+    fn titles_skip_dates_names_and_markdown() {
+        assert_eq!(title_from_text("Palaiseau, le 01 octobre 2025\nDirective de soutenance\n").as_deref(), Some("Directive de soutenance"));
+        assert_eq!(title_from_text("Name Violette\nCurriculum vitae de Violette Fiant\n").as_deref(), Some("Curriculum vitae de Violette Fiant"));
+        assert_eq!(title_from_text("# Berkeley Humanoid Lite\n\nAn open-source humanoid.\n").as_deref(), Some("Berkeley Humanoid Lite"));
+        assert_eq!(title_from_text("Rapport d'activité octobre 2025\n").as_deref(), Some("Rapport d'activité octobre 2025"));
+        assert_eq!(sanitize_component("Violette Fiant \u{84} CV"), "Violette Fiant CV");
     }
 
     #[test]
