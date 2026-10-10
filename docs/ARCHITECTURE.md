@@ -11,7 +11,7 @@ landing/
 
 ## Pourquoi cette découpe
 
-- **`landing-core` n'a aucune dépendance.** Toute l'intelligence (moteur de dossiers, noms, détection des fichiers sensibles, déplacements sûrs) compile et se teste en quelques secondes, sur n'importe quelle machine, sans Windows ni interface. C'est la partie qui doit être juste ; elle porte 64 tests.
+- **`landing-core` n'a aucune dépendance.** Toute l'intelligence (moteur de dossiers, noms, détection des fichiers sensibles, déplacements sûrs) compile et se teste en quelques secondes, sur n'importe quelle machine, sans Windows ni interface. C'est la partie qui doit être juste ; elle porte 77 tests.
 - **`src-tauri` reste mince.** Il branche le cœur sur le système : surveillance du dossier, fenêtres, icône, fichiers de données. Les appels Win32 sont isolés dans `platform.rs`, ce qui facilitera un portage Mac.
 - **`ui/` sans framework ni bundler.** Deux fenêtres (rangement ; historique, règles et réglages), chargées localement : du JavaScript moderne en modules suffit, démarre instantanément et se vérifie avec `// @ts-check`. Un faux cœur (`ui/js/mock.js`) permet de travailler l'interface dans un navigateur (`popup.html?mock=batch`).
 
@@ -45,6 +45,14 @@ Score d'un dossier = somme d'indices indépendants :
 | Type de fichier (dossier « Photos » pour une image, dossier plein de PDF…) | 0,9 |
 | Extension apprise | 0,8 |
 | Usage fréquent ou récent | ≤ 0,9 |
+
+Garde-fous, tous issus d'essais sur de vrais téléchargements :
+
+- **Habitude bornée** : la fréquence et la récence d'un dossier valent au plus la moitié de leur poids, et seulement pour un dossier déjà bien indiqué ; elles départagent, elles ne renversent pas un écart d'indices (le dernier dossier utilisé ne doit pas tout attirer).
+- **Mots d'appareil et années** (`WhatsApp`, `IMG`, `Capture`, `page`, `drive`, `2024`) pèsent peu dans la comparaison des noms : un scan WhatsApp suit son contenu, pas le dossier plein de photos WhatsApp.
+- **Messageries et outils en ligne** (Yahoo Mail, Gmail, Discord, WeTransfer, ilovepdf, Canva, ChatGPT…) : la source compte peu et ne donne ni nom ni dossier.
+- **Dossiers fabriqués** (espaces de travail datés `2026-10-10/…`, `Page_files` d'une page enregistrée, identifiants) : jamais proposés tant que l'utilisateur n'y a rien rangé lui-même. Les conteneurs (« Documents » dans OneDrive) sont atténués comme les racines.
+- **Copies d'un même dossier** (Bureau local et Bureau dans OneDrive) : une seule proposition, la plus active.
 
 La source pèse le plus : **un seul rangement** depuis une page suffit pour que le fichier suivant de cette page propose le même dossier en premier. La clé `page:` garde l'hôte, le chemin et les paramètres stables de la page d'origine (`moodle.hec.fr/course/view.php?id=42`), ce qui distingue deux cours d'un même site.
 

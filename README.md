@@ -8,7 +8,11 @@ Quand un téléchargement se termine, une petite fenêtre apparaît en bas à dr
 - Jamais d'écrasement, jamais de suppression sans clic.
 - Windows 10 et 11. Français et anglais.
 
-## Démarrer
+## Installer (testeurs)
+
+Lancer `Landing_0.2.0_x64-setup.exe` (dans `target\release\bundle\nsis\` après `npx tauri build`). L'installeur n'est pas encore signé : Windows affiche « Windows a protégé votre ordinateur » ; cliquer sur « Informations complémentaires », puis « Exécuter quand même ». Landing s'installe pour l'utilisateur courant (sans droits d'administrateur), démarre avec Windows, et vit dans la zone de notification.
+
+## Démarrer (développement)
 
 Prérequis : Rust (MSVC), Node.js, Build Tools C++ de Visual Studio, WebView2 (inclus dans Windows 11).
 
