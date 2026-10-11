@@ -57,7 +57,7 @@ async function present(focus = false) {
   const shell = /** @type {HTMLElement} */ (root.firstElementChild);
   const height = Math.ceil(shell ? shell.getBoundingClientRect().height : 200);
   visible = true;
-  await invoke("popup_show", { height, focus });
+  await invoke("popup_show", { height, focus, wide: previewOn && view === "queue" });
 }
 
 async function hide() {
@@ -68,6 +68,7 @@ async function hide() {
   proposalAnswer = "";
   autoNotes = [];
   trashNotes = [];
+  previewOn = false;
   await invoke("popup_hide");
 }
 
@@ -332,7 +333,10 @@ function renderCard(item) {
           <div class="original" title="${esc(item.fileName)}">${esc(item.fileName)}</div>
           <div class="origin">${originLine(item)}</div>
         </div>
-        <button class="icon-btn" data-act="later" title="${esc(t.close)}" aria-label="${esc(t.close)}">${glyphs.close}</button>
+        <div class="file-tools">
+          <button class="icon-btn preview-btn" data-act="preview" aria-pressed="${previewOn}" title="${esc(t.previewHint)}" aria-label="${esc(t.preview)}">${glyphs.eye}</button>
+          <button class="icon-btn" data-act="later" title="${esc(t.close)}" aria-label="${esc(t.close)}">${glyphs.close}</button>
+        </div>
       </div>
       ${renderNotices(item)}
       <div class="section-label" id="dest-label">${esc(t.destination)}${item.contentStatus === "reading" ? `<span class="reading"> ${esc(t.reading)}</span>` : ""}</div>
@@ -379,6 +383,85 @@ function renderBatchBar(title) {
   return `<div class="batch-bar"><strong>${esc(title)}</strong></div>`;
 }
 
+// ---------------------------------------------------------------------------
+// Aperçu du document (à gauche de la carte)
+// ---------------------------------------------------------------------------
+
+/**
+ * @typedef {{ kind: "pages", images: string[], total: number } | { kind: "image", image: string }
+ *   | { kind: "text", title: string | null, text: string } | { kind: "none" }} PreviewData
+ */
+
+/** Aperçu ouvert : il suit le fichier affiché jusqu'à la fermeture de la fenêtre. */
+let previewOn = false;
+/** @type {Map<string, { status: "loading" | "ready" | "error", data?: PreviewData }>} */
+const previews = new Map();
+/** Aperçus gardés en mémoire (les plus récents). */
+const PREVIEW_CACHE = 8;
+
+/** @param {Item} item */
+function renderPreview(item) {
+  const p = previews.get(item.id);
+  let body;
+  if (!p || p.status === "loading") {
+    body = `<div class="preview-empty"><span class="spinner" aria-hidden="true"></span>${esc(t.previewLoading)}</div>`;
+  } else if (p.status === "error" || !p.data || p.data.kind === "none") {
+    body = `<div class="preview-empty">${glyphs.eye}<span>${esc(t.previewNone)}</span></div>`;
+  } else if (p.data.kind === "pages") {
+    const more = p.data.total - p.data.images.length;
+    body =
+      p.data.images.map((src, i) => `<img class="preview-page" src="${esc(src)}" alt="${esc(t.previewPage(i + 1))}">`).join("") +
+      (more > 0 ? `<p class="preview-more">${esc(t.previewMore(more))}</p>` : "");
+  } else if (p.data.kind === "image") {
+    body = `<img class="preview-image" src="${esc(p.data.image)}" alt="${esc(item.fileName)}">`;
+  } else {
+    body = `<article class="preview-text">${p.data.title ? `<h3>${esc(p.data.title)}</h3>` : ""}<p>${esc(p.data.text)}</p></article>`;
+  }
+  return `
+    <aside class="preview" aria-label="${esc(t.preview)}">
+      <div class="preview-scroll">${body}</div>
+      <div class="preview-foot">
+        <button class="link-btn" data-act="open-file">${esc(t.previewOpen)}</button>
+        <span class="spacer"></span>
+        <span><kbd>${esc(t.spaceKey)}</kbd> ${esc(t.previewClose)}</span>
+      </div>
+    </aside>`;
+}
+
+/**
+ * Charge l'aperçu du fichier affiché (puis, discrètement, celui du suivant).
+ * @param {Item} item
+ * @param {Item} [next]
+ */
+function loadPreview(item, next) {
+  const fetchOne = (/** @type {Item} */ it, /** @type {boolean} */ shown) => {
+    if (previews.has(it.id)) return;
+    previews.set(it.id, { status: "loading" });
+    while (previews.size > PREVIEW_CACHE) previews.delete(/** @type {string} */ (previews.keys().next().value));
+    invoke("preview_item", { id: it.id })
+      .then((/** @type {PreviewData} */ data) => previews.set(it.id, { status: "ready", data }))
+      .catch(() => previews.set(it.id, { status: "error" }))
+      .finally(() => {
+        // Toujours le fichier affiché, aperçu toujours ouvert : on montre.
+        if (shown && previewOn && view === "queue" && visible && activeId === it.id) {
+          const aside = root.querySelector(".preview");
+          if (aside) aside.outerHTML = renderPreview(it);
+        }
+        if (shown && next && previewOn) fetchOne(next, false);
+      });
+  };
+  fetchOne(item, true);
+  if (next && previews.get(item.id)?.status === "ready") fetchOne(next, false);
+}
+
+async function togglePreview() {
+  previewOn = !previewOn;
+  // On regarde le document : pas de « plus tard » automatique pendant ce temps.
+  if (previewOn) stopTimer();
+  render();
+  await present(false);
+}
+
 function render() {
   view = "queue";
   if (!items.length) return;
@@ -387,7 +470,7 @@ function render() {
   const others = items.filter((i) => i.id !== activeId);
   const batch = items.length > 1;
   const title = mode === "all" ? t.waitingMany(items.length) : t.arrivedMany(items.length);
-  root.innerHTML = `
+  const shell = `
     <div class="shell ${batch ? "batch" : ""}">
       <div class="countdown" aria-hidden="true"><span></span></div>
       ${batch ? renderBatchBar(title) : ""}
@@ -398,6 +481,8 @@ function render() {
       ${others.slice(0, MAX_ROWS).map(renderRow).join("")}
       ${others.length > MAX_ROWS ? `<div class="more-rows">${esc(t.moreFiles(others.length - MAX_ROWS))}</div>` : ""}
     </div>`;
+  root.innerHTML = previewOn ? `<div class="with-preview">${renderPreview(active)}${shell}</div>` : shell;
+  if (previewOn) loadPreview(active, others[0]);
   paintTimer(!timer.running);
   if (timer.running) {
     // le rendu a recréé la barre : on relance son animation là où elle en était
@@ -785,6 +870,11 @@ root.addEventListener("click", async (ev) => {
     case "leave":
       if (item) await invoke("dismiss_item", { id: item.id });
       return refresh();
+    case "preview":
+      return togglePreview();
+    case "open-file":
+      if (item) await invoke("open_item", { id: item.id }).catch(() => {});
+      return;
     case "install":
       if (item) await invoke("open_item", { id: item.id }).catch(() => {});
       return;
@@ -880,10 +970,16 @@ document.addEventListener("keydown", async (ev) => {
   if (ev.key === "Escape") {
     ev.preventDefault();
     if (inInput) return /** @type {HTMLElement} */ (ev.target).blur();
+    if (previewOn) return togglePreview();
     await invoke("defer_items", { ids: items.map((i) => i.id) });
     return hide();
   }
   if (inInput) return;
+  // Espace : regarder le document, comme l'aperçu rapide d'un Mac.
+  if (ev.key === " " && /** @type {HTMLElement} */ (ev.target).tagName !== "INPUT") {
+    ev.preventDefault();
+    return togglePreview();
+  }
   if (ev.key === "Delete") {
     ev.preventDefault();
     return trashActive();

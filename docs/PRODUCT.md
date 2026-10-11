@@ -75,6 +75,7 @@ Hors périmètre : réorganiser tout le PC. C'est un autre produit, et c'est là
 | Réglages (pause, démarrage, délai, langue, lecture des dossiers, OCR, dossiers où ranger) | Fait |
 | Grand ménage de Téléchargements | Fait (les 150 plus récents par passe ; propositions recalculées après chaque rangement) |
 | Titres lus dans les documents (en-têtes, auteurs, débris d'OCR écartés) | Fait (0.2.2) |
+| Aperçu du document dans la fenêtre de rangement (Espace) : pages d'un PDF, image, texte, contenu d'une archive | Fait (0.2.3) |
 | Premières propositions justes, banc d'essai sur l'historique de Jean | 69 % (48 % en 0.2.1) ; objectif 70 % |
 | Installeur Windows (NSIS, par utilisateur) | Fait, non signé |
 | Noms IA (Pro), paiement, Microsoft Store, Bureau et captures | À faire (V2) |

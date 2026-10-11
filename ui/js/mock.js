@@ -95,6 +95,13 @@ function emit(event, payload) {
   for (const h of listeners.get(event) ?? []) h({ payload });
 }
 
+/** Page de document factice pour l'aperçu (SVG en `data:` URL). */
+function mockPage(title, subtitle) {
+  const lines = Array.from({ length: 14 }, (_, i) => `<rect x="48" y="${200 + i * 26}" width="${300 - (i % 3) * 60}" height="8" rx="4" fill="#dfe3ea"/>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="594" viewBox="0 0 420 594"><rect width="420" height="594" fill="#fff"/><text x="48" y="110" font-family="Segoe UI, sans-serif" font-size="30" font-weight="700" fill="#1c2230">${title}</text><text x="48" y="146" font-family="Segoe UI, sans-serif" font-size="16" fill="#5b6474">${subtitle}</text>${lines}</svg>`;
+  return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+}
+
 export async function invoke(cmd, args) {
   switch (cmd) {
     case "get_bootstrap":
@@ -103,7 +110,16 @@ export async function invoke(cmd, args) {
       return queue.filter((i) => args.mode === "all" || !i.deferred);
     case "popup_show":
       document.body.dataset.height = String(args.height);
+      document.body.dataset.wide = args.wide ? "1" : "";
       return null;
+    case "preview_item": {
+      const item = queue.find((i) => i.id === args.id);
+      await new Promise((r) => setTimeout(r, 150));
+      if (!item) return { kind: "none" };
+      if (item.ext === "pdf") return { kind: "pages", images: [mockPage("FACTURE", "Électricité — octobre 2026"), mockPage("Détail", "Consommation")], total: 3 };
+      if (item.kind === "archive") return { kind: "text", title: "TD 3 — Microéconomie", text: "Exercice 1. Élasticité-prix de la demande.\nOn considère la fonction de demande D(p) = 120 − 4p.\n\n1) Calculer l'élasticité en p = 10.\n2) Interpréter." };
+      return { kind: "none" };
+    }
     case "popup_hide":
       document.body.dataset.hidden = "1";
       return null;

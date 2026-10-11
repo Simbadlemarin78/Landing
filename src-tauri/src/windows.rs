@@ -13,6 +13,8 @@ pub const POPUP: &str = "popup";
 pub const HISTORY: &str = "history";
 /// Largeur de la fenêtre de rangement (pixels logiques).
 pub const POPUP_WIDTH: f64 = 392.0;
+/// Largeur ajoutée à gauche quand l'aperçu du document est ouvert.
+pub const PREVIEW_WIDTH: f64 = 380.0;
 const POPUP_MARGIN: f64 = 12.0;
 
 fn hwnd(w: &WebviewWindow) -> Option<isize> {
@@ -51,15 +53,19 @@ pub fn create_popup(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Affiche la fenêtre de rangement en bas à droite, à la hauteur demandée par
-/// l'interface. Sans `focus`, elle apparaît sans prendre le clavier.
-pub fn show_popup(app: &AppHandle, height: f64, focus: bool) {
+/// l'interface. Sans `focus`, elle apparaît sans prendre le clavier. Avec `wide`,
+/// l'aperçu du document s'ajoute à gauche : la fenêtre garde son bord droit.
+pub fn show_popup(app: &AppHandle, height: f64, focus: bool, wide: bool) {
     let Some(w) = app.get_webview_window(POPUP) else { return };
     let scale = w.scale_factor().unwrap_or(1.0);
-    let height = height.clamp(120.0, 640.0);
-    let (wp, hp) = ((POPUP_WIDTH * scale).round() as i32, (height * scale).round() as i32);
+    let width = if wide { POPUP_WIDTH + PREVIEW_WIDTH } else { POPUP_WIDTH };
+    let height = height.clamp(120.0, if wide { 760.0 } else { 640.0 });
+    let (wp, hp) = ((width * scale).round() as i32, (height * scale).round() as i32);
     let margin = (POPUP_MARGIN * scale).round() as i32;
 
-    if let (Some(h), Some((_, _, right, bottom))) = (hwnd(&w), platform::work_area()) {
+    if let (Some(h), Some((_, top, right, bottom))) = (hwnd(&w), platform::work_area()) {
+        // Jamais plus haute que l'écran (petits écrans de portable).
+        let hp = hp.min(bottom - top - 2 * margin);
         platform::show_without_focus(h, right - wp - margin, bottom - hp - margin, wp, hp);
         if focus {
             platform::focus(h);
@@ -67,7 +73,7 @@ pub fn show_popup(app: &AppHandle, height: f64, focus: bool) {
         return;
     }
     // Repli (autres systèmes) : API de Tauri.
-    let _ = w.set_size(tauri::LogicalSize::new(POPUP_WIDTH, height));
+    let _ = w.set_size(tauri::LogicalSize::new(width, height));
     if let Ok(Some(m)) = w.current_monitor() {
         let size = m.size();
         let pos = m.position();

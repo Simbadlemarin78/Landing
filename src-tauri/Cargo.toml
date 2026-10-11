@@ -1,6 +1,6 @@
 [package]
 name = "landing"
-version = "0.2.2"
+version = "0.2.3"
 description = "Landing : chaque téléchargement rangé et bien nommé en un clic."
 authors = ["Jean"]
 edition = "2021"
@@ -25,7 +25,7 @@ pdf-extract = "0.12"
 # Même version que celle utilisée par pdf-extract (repli et titre des PDF).
 lopdf = "0.42"
 
-# Reconnaissance de texte de Windows (OCR) et rendu des PDF scannés. Même version
+# Reconnaissance de texte de Windows (OCR), rendu des PDF (scans, aperçu), vignettes. Même version
 # que celle de Tauri : une seule copie compilée.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -35,5 +35,6 @@ windows = { version = "0.62", features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage",
+    "Storage_FileProperties",
     "Storage_Streams",
 ] }

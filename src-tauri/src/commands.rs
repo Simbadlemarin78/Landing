@@ -64,9 +64,10 @@ pub fn get_queue(core: State<'_, Core>, mode: String) -> Vec<PendingItem> {
     q.iter().filter(|i| mode == "all" || !i.deferred).cloned().collect()
 }
 
+/// `wide` : l'aperçu du document est ouvert, la fenêtre s'élargit vers la gauche.
 #[tauri::command]
-pub fn popup_show(app: AppHandle, height: f64, focus: bool) {
-    windows::show_popup(&app, height, focus);
+pub fn popup_show(app: AppHandle, height: f64, focus: bool, wide: Option<bool>) {
+    windows::show_popup(&app, height, focus, wide.unwrap_or(false));
 }
 
 #[tauri::command]
@@ -110,6 +111,14 @@ pub fn dismiss_item(core: State<'_, Core>, id: String) {
 pub fn open_item(core: State<'_, Core>, id: String) -> CmdResult<()> {
     let item = core.item(&id).ok_or_else(|| "fichier introuvable".to_string())?;
     crate::platform::open_path(Path::new(&item.path))
+}
+
+/// Aperçu du fichier (premières pages, image, début du texte), calculé à la demande.
+#[tauri::command]
+pub async fn preview_item(core: State<'_, Core>, id: String) -> CmdResult<crate::preview::Preview> {
+    let item = core.item(&id).ok_or_else(|| "fichier introuvable".to_string())?;
+    let path = PathBuf::from(&item.path);
+    tauri::async_runtime::spawn_blocking(move || crate::preview::make(&path)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

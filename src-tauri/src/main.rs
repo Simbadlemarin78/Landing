@@ -17,6 +17,7 @@ mod log;
 mod manage;
 mod ocr;
 mod platform;
+mod preview;
 mod state;
 mod store;
 mod tray;
@@ -131,6 +132,7 @@ fn main() {
             commands::defer_items,
             commands::dismiss_item,
             commands::open_item,
+            commands::preview_item,
             commands::pick_folder,
             commands::commit_item,
             commands::extract_item,
