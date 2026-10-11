@@ -330,7 +330,17 @@ impl AppCore {
             })
             .unwrap_or_default();
         files.sort_by(|a, b| b.0.cmp(&a.0));
-        files.into_iter().map(|(_, p)| p).filter(|p| !self.is_queued(p) && !self.is_dismissed(p)).collect()
+        // Un seul passage sur la file (elle peut compter des centaines de fichiers).
+        let queued: HashSet<String> = self.queue.lock().unwrap().iter().map(|i| key(Path::new(&i.path))).collect();
+        let dismissed = self.dismissed.lock().unwrap().clone();
+        files
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|p| {
+                let k = key(p);
+                !queued.contains(&k) && !dismissed.contains(&k)
+            })
+            .collect()
     }
 
     // -----------------------------------------------------------------------
@@ -560,13 +570,16 @@ impl AppCore {
 
     /// Enregistre la file, met à jour l'icône et prévient les fenêtres.
     pub fn queue_changed(&self, reason: &str) {
-        let (count, paths) = {
-            let q = self.queue.lock().unwrap();
-            (q.len(), q.iter().map(|i| i.path.clone()).collect::<Vec<_>>())
-        };
-        crate::store::save_queue(&self.queue_path(), &paths);
-        crate::tray::update(&self.app, count, self.is_paused());
+        // L'interface d'abord (la fenêtre doit s'afficher vite), l'écriture ensuite.
+        let count = self.queue.lock().unwrap().len();
         let _ = self.app.emit("queue-changed", QueueChanged { reason: reason.to_string(), count });
+        crate::tray::update(&self.app, count, self.is_paused());
+        // Une seule écriture à la fois, et toujours de l'état le plus récent : l'instantané
+        // est pris une fois le tour d'écriture obtenu.
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        let paths: Vec<String> = self.queue.lock().unwrap().iter().map(|i| i.path.clone()).collect();
+        crate::store::save_queue(&self.queue_path(), &paths);
     }
 
     pub fn remove_item(&self, id: &str) -> Option<PendingItem> {

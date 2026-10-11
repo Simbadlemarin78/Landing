@@ -67,6 +67,9 @@ async function hide() {
   proposal = null;
   proposalAnswer = "";
   autoNotes = [];
+  trashNotes = [];
+  confirmAll = false;
+  lastBatch = 0;
   await invoke("popup_hide");
 }
 
@@ -348,6 +351,7 @@ function renderCard(item) {
         <button class="btn btn-primary" data-act="commit" ${disabled}>${esc(t.file)} <kbd>↵</kbd></button>
         ${s.extract ? "" : `<button class="btn btn-secondary" data-act="commit-open" ${disabled}>${esc(t.fileAndOpen)}</button>`}
         <span class="spacer"></span>
+        <button class="btn btn-quiet btn-trash" data-act="trash" title="${esc(t.trashTitle)}">${glyphs.trash} ${esc(t.trashShort)}</button>
         <button class="btn btn-quiet" data-act="leave">${esc(t.leave)}</button>
       </div>
     </section>`;
@@ -366,6 +370,29 @@ function renderRow(item) {
 
 /** Fichiers repliés affichés sous la carte active ; au-delà, un simple compteur. */
 const MAX_ROWS = 4;
+/** Au-delà, « Tout ranger » demande une confirmation. */
+const CONFIRM_ALL_ABOVE = 5;
+/** « Tout ranger » : demande de confirmation affichée, puis progression. */
+let confirmAll = false;
+/** @type {{ done: number, total: number } | null} */
+let allProgress = null;
+
+/** @param {string} title */
+function renderBatchBar(title) {
+  if (allProgress) {
+    return `<div class="batch-bar"><strong>${esc(t.filingAll(allProgress.done, allProgress.total))}</strong></div>`;
+  }
+  if (confirmAll) {
+    return `
+      <div class="batch-bar confirm-bar" role="alertdialog" aria-label="${esc(t.fileAll)}">
+        <span>${esc(t.confirmAll(items.length))}</span><span class="spacer"></span>
+        <button class="btn btn-primary btn-small" data-act="commit-all-yes">${esc(t.confirmAllYes)}</button>
+        <button class="btn btn-quiet btn-small" data-act="commit-all-no">${esc(t.confirmAllNo)}</button>
+      </div>`;
+  }
+  return `<div class="batch-bar"><strong>${esc(title)}</strong><span class="spacer"></span>
+    <button class="link-btn" data-act="commit-all" title="${esc(t.fileAllHint)}">${esc(t.fileAll)}</button></div>`;
+}
 
 function render() {
   view = "queue";
@@ -378,9 +405,9 @@ function render() {
   root.innerHTML = `
     <div class="shell ${batch ? "batch" : ""}">
       <div class="countdown" aria-hidden="true"><span></span></div>
-      ${batch ? `<div class="batch-bar"><strong>${esc(title)}</strong><span class="spacer"></span>
-        <button class="link-btn" data-act="commit-all" title="${esc(t.fileAllHint)}">${esc(t.fileAll)}</button></div>` : ""}
+      ${batch ? renderBatchBar(title) : ""}
       ${renderAutoNotes()}
+      ${renderTrashNotes()}
       ${renderProposal()}
       ${renderCard(active)}
       ${others.slice(0, MAX_ROWS).map(renderRow).join("")}
@@ -506,12 +533,80 @@ async function commitActive(openAfter = false) {
 }
 
 async function commitAll() {
-  for (const item of [...items]) {
-    if (item.status === "waiting") continue;
-    await commit(item, false);
+  confirmAll = false;
+  const todo = items.filter((i) => i.status !== "waiting");
+  allProgress = { done: 0, total: todo.length };
+  let filed = 0;
+  for (const item of todo) {
+    if (await commit(item, false)) filed++;
+    allProgress = { done: allProgress.done + 1, total: todo.length };
+    const bar = root.querySelector(".batch-bar strong");
+    if (bar) bar.textContent = t.filingAll(allProgress.done, allProgress.total);
   }
+  allProgress = null;
   lastFiled = null;
+  lastBatch = filed;
   await refresh("filed");
+}
+
+/** Nombre de fichiers rangés par le dernier « Tout ranger » (confirmation finale). */
+let lastBatch = 0;
+
+/** Met le fichier actif à la corbeille ; « Annuler » le fait revenir. */
+async function trashActive() {
+  const item = items.find((i) => i.id === activeId);
+  if (!item || busy) return;
+  busy = true;
+  try {
+    /** @type {{ entryId: string }} */
+    const res = await invoke("trash_item", { id: item.id });
+    selections.delete(item.id);
+    lastTrashed = { name: item.fileName, entryId: res.entryId };
+  } catch (e) {
+    selectionFor(item).error = errorText(e);
+    busy = false;
+    return refresh("update");
+  }
+  busy = false;
+  await refresh("trashed");
+}
+
+/** @type {{ name: string, entryId: string } | null} */
+let lastTrashed = null;
+/** Fichiers mis à la corbeille pendant un lot : rappel discret avec « Annuler ». */
+/** @type {{ name: string, entryId: string }[]} */
+let trashNotes = [];
+
+function renderTrashNotes() {
+  return trashNotes
+    .map(
+      (n) => `
+      <div class="proposal trash-note" role="status">
+        <p>${esc(t.trashedNote(n.name))}</p>
+        <div class="actions"><button class="btn btn-quiet" data-act="undo" data-kind="trash" data-entry="${esc(n.entryId)}">${glyphs.undo} ${esc(t.undo)}</button></div>
+      </div>`,
+    )
+    .join("");
+}
+
+/** Confirmation après une mise à la corbeille du dernier fichier affiché. */
+function showTrashed() {
+  view = "done";
+  const n = lastTrashed;
+  root.innerHTML = `
+    <div class="shell">
+      <div class="done" role="status">
+        <span class="check">${glyphs.trash}</span>
+        <div style="min-width:0">
+          <div class="what">${esc(t.trashedTitle)}</div>
+          <div class="where" title="${esc(n?.name ?? "")}">${esc(n?.name ?? "")}</div>
+        </div>
+        ${n ? `<button class="btn btn-quiet" data-act="undo" data-kind="trash" data-entry="${esc(n.entryId)}">${glyphs.undo} ${esc(t.undo)}</button>` : ""}
+      </div>
+    </div>`;
+  stopTimer();
+  present(false);
+  closeDoneLater(4000);
 }
 
 let doneToken = 0;
@@ -536,13 +631,14 @@ function closeDoneLater(ms) {
 function showDone(keep = false) {
   view = "done";
   const f = lastFiled;
+  const batchDone = !f && lastBatch > 0;
   root.innerHTML = `
     <div class="shell">
       <div class="done" role="status">
         <span class="check">${glyphs.check}</span>
         <div style="min-width:0">
-          <div class="what">${esc(t.filed)}</div>
-          <div class="where">${f ? esc(`${f.name} ${t.filedIn(f.where)}`) : ""}</div>
+          <div class="what">${esc(batchDone ? t.filedMany(lastBatch) : t.filed)}</div>
+          <div class="where">${f ? esc(`${f.name} ${t.filedIn(f.where)}`) : ""}${batchDone ? `<button class="link-btn" data-act="see-history">${esc(t.seeHistory)}</button>` : ""}</div>
         </div>
         ${f?.entryId ? `<button class="btn btn-quiet" data-act="undo" data-entry="${esc(f.entryId)}">${glyphs.undo} ${esc(t.undo)}</button>` : ""}
       </div>
@@ -636,7 +732,7 @@ function showWelcome() {
 
 /**
  * Relit la file et redessine.
- * @param {"arrival" | "open" | "update" | "filed" | "content"} reason
+ * @param {"arrival" | "open" | "update" | "filed" | "content" | "trashed"} reason
  */
 async function refresh(reason = "update") {
   /** @type {Item[]} */
@@ -647,6 +743,7 @@ async function refresh(reason = "update") {
 
   if (!items.length) {
     if (reason === "filed" && view === "queue") return showDone();
+    if (reason === "trashed" && view === "queue") return showTrashed();
     if (view === "queue" && visible) return hide();
     return;
   }
@@ -654,6 +751,24 @@ async function refresh(reason = "update") {
   if (reason === "filed" && lastFiled) {
     // Il reste des fichiers : on enchaîne directement sur le suivant.
     lastFiled = null;
+  }
+  if (reason === "trashed" && lastTrashed) {
+    // Il reste des fichiers : rappel discret en tête, avec « Annuler ».
+    const note = lastTrashed;
+    lastTrashed = null;
+    trashNotes = [note, ...trashNotes].slice(0, 2);
+    window.setTimeout(() => {
+      trashNotes = trashNotes.filter((n) => n !== note);
+      if (view === "queue" && visible && items.length) {
+        render();
+        present(false);
+      }
+    }, 6000);
+  }
+  if (reason === "arrival") {
+    // Un nouveau téléchargement passe devant les fichiers en attente.
+    const newest = items.filter((i) => !i.deferred).sort((a, b) => b.detectedAt - a.detectedAt)[0];
+    if (newest) activeId = newest.id;
   }
   const keepFocus = root.contains(document.activeElement) ? document.activeElement?.id : null;
   render();
@@ -701,6 +816,11 @@ root.addEventListener("click", async (ev) => {
     case "commit-open":
       return commitActive(true);
     case "commit-all":
+      if (items.length > CONFIRM_ALL_ABOVE) {
+        confirmAll = true;
+        render();
+        return present(false);
+      }
       return commitAll();
     case "later":
       if (item) await invoke("defer_items", { ids: items.map((i) => i.id) });
@@ -712,14 +832,16 @@ root.addEventListener("click", async (ev) => {
       if (item) await invoke("open_item", { id: item.id }).catch(() => {});
       return;
     case "trash":
-      if (item) {
-        try {
-          await invoke("trash_item", { id: item.id });
-        } catch (e) {
-          selectionFor(item).error = errorText(e);
-        }
-      }
-      return refresh();
+      return trashActive();
+    case "commit-all-yes":
+      return commitAll();
+    case "commit-all-no":
+      confirmAll = false;
+      render();
+      return present(false);
+    case "see-history":
+      await invoke("open_history", { tab: "history" }).catch(() => {});
+      return hide();
     case "reveal-dup":
       if (item?.duplicateOf) await invoke("reveal_path", { path: item.duplicateOf }).catch(() => {});
       return;
@@ -729,7 +851,9 @@ root.addEventListener("click", async (ev) => {
       if (entry) {
         /** @type {{ rulePaused: string | null } | null} */
         const res = await invoke("undo_entry", { id: entry }).catch(() => null);
-        const msg = res?.rulePaused ? t.rulePaused(res.rulePaused) : t.undone;
+        const wasTrash = btn?.getAttribute("data-kind") === "trash";
+        const msg = res?.rulePaused ? t.rulePaused(res.rulePaused) : wasTrash ? t.untrashed : t.undone;
+        trashNotes = trashNotes.filter((n) => n.entryId !== entry);
         const box = btn?.closest(".done, .proposal");
         // Le rangement est annulé : la règle qu'il aurait justifiée n'a plus lieu d'être.
         if (box?.classList.contains("done") && view === "done" && proposal) {
@@ -812,6 +936,10 @@ document.addEventListener("keydown", async (ev) => {
     return hide();
   }
   if (inInput) return;
+  if (ev.key === "Delete") {
+    ev.preventDefault();
+    return trashActive();
+  }
   const s = selectionFor(item);
   const order = [...item.folders.map((_, i) => i), ...(item.newFolder ? ["new"] : [])];
   if (/^[1-9]$/.test(ev.key) && Number(ev.key) <= item.folders.length) {
@@ -852,14 +980,21 @@ async function main() {
       return;
     }
     if (reason === "arrival") {
+      const received = Date.now();
       if (!visible) mode = "arrival";
       if (view !== "queue") view = "queue";
       await refresh("arrival");
       startTimer();
       const newest = items.reduce((m, i) => Math.max(m, i.detectedAt), 0);
-      if (newest) log("info", `fenêtre affichée ${Date.now() - newest} ms après l'analyse`);
+      if (newest) {
+        const shown = Date.now();
+        log("info", `fenêtre affichée ${shown - newest} ms après le début de l'analyse (événement reçu à +${received - newest} ms, affichage ${shown - received} ms, ${items.length} fichier(s))`);
+      }
       return;
     }
+    // Pendant « Tout ranger », pas de relecture de toute la file à chaque fichier :
+    // une seule à la fin.
+    if (allProgress) return;
     if (visible) await refresh(reason === "content" ? "content" : "update");
   });
 

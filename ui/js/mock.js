@@ -121,7 +121,7 @@ export async function invoke(cmd, args) {
         ? { days: 30, recent: zeroStats(), allTime: zeroStats() }
         : { days: 30, recent: { filed: 42, first: 32, otherSuggestion: 5, newFolder: 3, browsed: 2, firstName: 30, automatic: 6, trashed: 4, undone: 1 }, allTime: zeroStats() };
     case "downloads_status":
-      return scenario === "empty" ? { waiting: 0, queued: 0, tidying: false } : { waiting: 37, queued: 0, tidying: false };
+      return scenario === "empty" ? { waiting: 0, queued: 0, tidying: false } : { waiting: scenario === "both" ? 1815 : 37, queued: scenario === "both" ? 296 : 0, tidying: false };
     case "tidy_downloads":
       setTimeout(() => emit("tidy-progress", { done: 12, total: 37 }), 50);
       return 37;
@@ -150,9 +150,12 @@ export async function invoke(cmd, args) {
       queue.forEach((i) => args.ids.includes(i.id) && (i.deferred = true));
       return null;
     case "dismiss_item":
-    case "trash_item":
       queue = queue.filter((i) => i.id !== args.id);
       return null;
+    case "trash_item":
+      queue = queue.filter((i) => i.id !== args.id);
+      setTimeout(() => emit("queue-changed", { reason: "update", count: queue.length }), 0);
+      return { entryId: "h8" };
     case "get_history": {
       const q = (args.query || "").toLowerCase();
       return scenario === "empty" ? [] : history.filter((h) => !q || JSON.stringify(h).toLowerCase().includes(q));

@@ -190,7 +190,11 @@ function renderStats(s) {
 /** @type {{ done: number, total: number } | null} */
 let tidy = null;
 
-/** @param {DownloadsStatus} d */
+/**
+ * Où en est le rangement de Téléchargements : fichiers déjà prêts dans la file
+ * (analysés, en attente d'un clic) et fichiers pas encore analysés.
+ * @param {DownloadsStatus} d
+ */
 function renderTidy(d) {
   const el = $("tidy");
   if (query) {
@@ -206,23 +210,31 @@ function renderTidy(d) {
       </div>`;
     return;
   }
-  if (d.waiting > 0) {
-    el.innerHTML = `
-      <div class="banner">
-        <div class="banner-text"><strong>${esc(t.tidyTitle(d.waiting))}</strong><p>${esc(t.tidyBody)}</p></div>
-        <button class="btn btn-primary" data-act="tidy">${esc(t.tidyGo)}</button>
-      </div>`;
-    return;
-  }
+  const rows = [];
   if (d.queued > 0) {
-    el.innerHTML = `
+    rows.push(`
       <div class="banner">
-        <div class="banner-text"><strong>${esc(t.queuedTitle(d.queued))}</strong></div>
-        <button class="btn btn-secondary" data-act="show-queue">${esc(t.queuedGo)}</button>
-      </div>`;
-    return;
+        <div class="banner-text"><strong>${esc(t.queuedTitle(d.queued))}</strong><p>${esc(t.queuedBody)}</p></div>
+        <button class="btn btn-primary" data-act="show-queue">${esc(t.queuedGo)}</button>
+      </div>`);
   }
-  el.innerHTML = "";
+  if (d.waiting > 0) {
+    rows.push(`
+      <div class="banner ${d.queued > 0 ? "banner-quiet" : ""}">
+        <div class="banner-text"><strong>${esc(d.queued > 0 ? t.tidyMore(d.waiting) : t.tidyTitle(d.waiting))}</strong><p>${esc(t.tidyBody(Math.min(150, d.waiting)))}</p></div>
+        <button class="btn ${d.queued > 0 ? "btn-secondary" : "btn-primary"}" data-act="tidy">${esc(t.tidyGo(Math.min(150, d.waiting)))}</button>
+      </div>`);
+  }
+  el.innerHTML = rows.join("");
+}
+
+let statusTimer = 0;
+/** Relit l'état de Téléchargements, au plus deux fois par seconde. */
+function refreshTidySoon() {
+  clearTimeout(statusTimer);
+  statusTimer = window.setTimeout(() => {
+    if (tab === "history" && !tidy) invoke("downloads_status").then((d) => renderTidy(/** @type {DownloadsStatus} */ (d)));
+  }, 500);
 }
 
 async function loadHistory() {
@@ -549,9 +561,7 @@ async function main() {
       renderTidy({ waiting: 0, queued: 0, tidying: true });
     }
   });
-  await listen("queue-changed", () => {
-    if (tab === "history" && !tidy) invoke("downloads_status").then((d) => renderTidy(/** @type {DownloadsStatus} */ (d)));
-  });
+  await listen("queue-changed", () => refreshTidySoon());
   // Après un rechargement (changement de langue), on garde l'onglet affiché.
   const initial = location.hash.replace("#", "") || /** @type {any} */ (window).__LANDING_TAB || "history";
   await showTab(initial);

@@ -373,6 +373,12 @@ body.popup { overflow: hidden; }
 .btn-quiet:hover { color: var(--ink); }
 .btn-danger { color: var(--danger); font-weight: 500; padding: 0 6px; }
 .btn[disabled] { opacity: 0.5; cursor: default; }
+.btn-small { height: 26px; padding: 0 9px; font-size: 12.5px; }
+.btn-trash:hover { color: var(--danger); }
+.trash-note { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; }
+.trash-note p { flex: 1; margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-note .actions { margin: 0; flex: none; }
+.confirm-bar { background: color-mix(in srgb, var(--sign) 16%, var(--surface)); padding: 8px 14px; font-size: 12.5px; color: var(--ink); flex-wrap: wrap; }
 
 /* Confirmation après rangement */
 .done {
@@ -526,6 +532,10 @@ body.history { min-height: 100vh; }
   background: color-mix(in srgb, var(--sign) 10%, var(--surface));
 }
 .banner-text { flex: 1; min-width: 0; }
+.banner + .banner { margin-top: 8px; }
+.banner-quiet { border-color: var(--line); background: var(--surface-2); }
+.banner-quiet .btn-secondary { background: var(--surface); border: 1px solid var(--line); }
+.banner-quiet .btn-secondary:hover { border-color: var(--faint); }
 .banner-text p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
 .banner .split { margin-top: 8px; }
 

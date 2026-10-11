@@ -264,9 +264,16 @@ pub async fn extract_item(core: State<'_, Core>, id: String, folder: String, nam
     Ok(CommitResult { status: "done".into(), path: Some(dest.to_string_lossy().into_owned()), entry_id: Some(entry_id), rule: None })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashResult {
+    /// Entrée d'historique, pour proposer « Annuler » (le fichier sort de la corbeille).
+    pub entry_id: String,
+}
+
 /// Envoie le fichier à la corbeille (jamais de suppression définitive).
 #[tauri::command]
-pub async fn trash_item(core: State<'_, Core>, id: String) -> CmdResult<()> {
+pub async fn trash_item(core: State<'_, Core>, id: String) -> CmdResult<TrashResult> {
     let core: Arc<AppCore> = core.inner().clone();
     let item = core.item(&id).ok_or_else(|| "fichier introuvable".to_string())?;
     let path = PathBuf::from(&item.path);
@@ -284,8 +291,9 @@ pub async fn trash_item(core: State<'_, Core>, id: String) -> CmdResult<()> {
             }
         }
     }
+    let entry_id = format!("h{}-{}", now_ms(), &item.id);
     core.history.lock().unwrap().add(HistoryEntry {
-        id: format!("h{}-{}", now_ms(), &item.id),
+        id: entry_id.clone(),
         ts: now_ms(),
         action: Action::Trash,
         from: item.path.clone(),
@@ -302,7 +310,28 @@ pub async fn trash_item(core: State<'_, Core>, id: String) -> CmdResult<()> {
     crate::info!("corbeille : {}", item.file_name);
     core.queue_changed("update");
     let _ = core.app.emit("history-changed", ());
-    Ok(())
+    Ok(TrashResult { entry_id })
+}
+
+/// Sort de la corbeille le fichier qui venait de `original` (le plus récemment supprimé).
+fn restore_from_trash(original: &Path) -> Result<(), String> {
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    {
+        let parent = original.parent().ok_or_else(|| "chemin invalide".to_string())?;
+        let name = original.file_name().ok_or_else(|| "chemin invalide".to_string())?;
+        let items = trash::os_limited::list().map_err(|e| e.to_string())?;
+        let item = items
+            .into_iter()
+            .filter(|i| i.name.as_os_str() == name && fsops::same_path(&i.original_parent, parent))
+            .max_by_key(|i| i.time_deleted)
+            .ok_or_else(|| "le fichier n'est plus dans la corbeille".to_string())?;
+        trash::os_limited::restore_all([item]).map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+    {
+        let _ = original;
+        Err("restauration impossible sur ce système".into())
+    }
 }
 
 /// Propose de ranger les N derniers téléchargements (essai à la première ouverture).
@@ -368,7 +397,13 @@ pub fn get_history(core: State<'_, Core>, query: Option<String>, limit: Option<u
                 original_name: e.original_name(),
                 final_name: to_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
                 folder_trail: to_path.as_ref().and_then(|p| p.parent()).map(|f| crate::state::trail_of(&index, f, true)),
-                can_undo: e.action == Action::Move && e.undone_at.is_none() && exists && now.saturating_sub(e.ts) < UNDO_WINDOW_MS,
+                can_undo: e.undone_at.is_none()
+                    && now.saturating_sub(e.ts) < UNDO_WINDOW_MS
+                    && match e.action {
+                        Action::Move => exists,
+                        Action::Trash => !Path::new(&e.from).exists(),
+                        Action::Extract => false,
+                    },
                 undone: e.undone_at.is_some(),
                 action: e.action.clone(),
                 from: e.from.clone(),
@@ -396,11 +431,27 @@ pub struct UndoResult {
 pub async fn undo_entry(core: State<'_, Core>, id: String) -> CmdResult<UndoResult> {
     let core: Arc<AppCore> = core.inner().clone();
     let entry = core.history.lock().unwrap().get(&id).cloned().ok_or_else(|| "entrée introuvable".to_string())?;
-    if entry.action != Action::Move || entry.undone_at.is_some() {
+    if entry.action == Action::Extract || entry.undone_at.is_some() {
         return Err("cette action ne peut pas être annulée".into());
     }
     if now_ms().saturating_sub(entry.ts) >= UNDO_WINDOW_MS {
         return Err("délai d'annulation dépassé (30 jours)".into());
+    }
+    if entry.action == Action::Trash {
+        // Le fichier sort de la corbeille et revient à sa place, puis dans la file.
+        let original = PathBuf::from(&entry.from);
+        if original.exists() {
+            return Err("un fichier porte déjà ce nom dans Téléchargements".into());
+        }
+        core.mark_self_written(&original);
+        let o2 = original.clone();
+        tauri::async_runtime::spawn_blocking(move || restore_from_trash(&o2)).await.map_err(|e| e.to_string())??;
+        core.history.lock().unwrap().mark_undone(&id, now_ms());
+        crate::info!("sorti de la corbeille : {}", original.display());
+        let _ = core.app.emit("history-changed", ());
+        let core2 = core.clone();
+        std::thread::spawn(move || core2.analyze_and_enqueue(&original, "update", false));
+        return Ok(UndoResult { rule_paused: None });
     }
     let current = PathBuf::from(entry.to.clone().unwrap_or_default());
     if !current.exists() {

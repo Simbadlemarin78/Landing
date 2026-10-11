@@ -1,10 +1,15 @@
 // @ts-check
 // Textes de l'interface, en français et en anglais.
 
+/** Nombres lisibles : 1 815 (français), 1,815 (anglais). */
+const nf = (lang) => (n) => Number(n).toLocaleString(lang === "fr" ? "fr-FR" : "en-US");
+const nfr = nf("fr");
+const nen = nf("en");
+
 const fr = {
   arrivedOne: "Nouveau téléchargement",
   arrivedMany: (n) => `${n} fichiers arrivés`,
-  waitingMany: (n) => `${n} fichiers à ranger`,
+  waitingMany: (n) => `${nfr(n)} fichiers à ranger`,
   fileAll: "Tout ranger",
   fileAllHint: "Chaque fichier va dans sa première proposition",
   destination: "Ranger dans",
@@ -131,11 +136,24 @@ const fr = {
   rulePaused: (label) => `Annulé. La règle « ${label} » est en pause.`,
   welcomeAutostart: "Lancer Landing au démarrage de Windows",
   moreFiles: (n) => (n > 1 ? `et ${n} autres fichiers` : "et 1 autre fichier"),
-  tidyTitle: (n) => (n > 1 ? `${n} fichiers traînent dans Téléchargements` : "1 fichier traîne dans Téléchargements"),
-  tidyBody: "Landing te les propose un par un, avec un dossier pour chacun. Rien ne bouge sans ton accord.",
-  tidyGo: "Les ranger maintenant",
+  trashShort: "Supprimer",
+  trashTitle: "Mettre à la corbeille (touche Suppr). Annulable.",
+  trashedTitle: "Mis à la corbeille",
+  trashedNote: (name) => `« ${name} » est dans la corbeille.`,
+  untrashed: "Sorti de la corbeille : le fichier est de retour.",
+  confirmAll: (n) => `Ranger les ${n} fichiers dans leur première proposition ?`,
+  confirmAllYes: "Oui, tout ranger",
+  confirmAllNo: "Non",
+  filingAll: (d, n) => `Rangement : ${d} sur ${n}`,
+  filedMany: (n) => (n > 1 ? `${n} fichiers rangés` : "1 fichier rangé"),
+  seeHistory: "Voir où ils sont partis",
+  tidyTitle: (n) => (n > 1 ? `${nfr(n)} fichiers traînent dans Téléchargements` : "1 fichier traîne dans Téléchargements"),
+  tidyMore: (n) => (n > 1 ? `Encore ${nfr(n)} fichiers pas encore préparés dans Téléchargements` : "Encore 1 fichier pas encore préparé dans Téléchargements"),
+  tidyBody: (n) => `Landing lit les ${n} plus récents et te propose un dossier pour chacun. Ils restent dans Téléchargements tant que tu n'as pas cliqué.`,
+  tidyGo: (n) => `Préparer les ${n} suivants`,
   tidyRunning: (d, n) => `Lecture de tes téléchargements : ${d} sur ${n}`,
-  queuedTitle: (n) => (n > 1 ? `${n} fichiers attendent d'être rangés` : "1 fichier attend d'être rangé"),
+  queuedTitle: (n) => (n > 1 ? `${nfr(n)} fichiers sont prêts à être rangés` : "1 fichier est prêt à être rangé"),
+  queuedBody: "Ils sont toujours dans Téléchargements : un dossier est proposé pour chacun, il ne reste qu'à valider, un par un ou tous d'un coup.",
   queuedGo: "Les ranger",
 };
 
@@ -264,11 +282,24 @@ const en = {
   rulePaused: (label) => `Undone. The “${label}” rule is paused.`,
   welcomeAutostart: "Start Landing with Windows",
   moreFiles: (n) => (n > 1 ? `and ${n} more files` : "and 1 more file"),
-  tidyTitle: (n) => (n > 1 ? `${n} files are lying around in Downloads` : "1 file is lying around in Downloads"),
-  tidyBody: "Landing suggests a folder for each one, one by one. Nothing moves without your OK.",
-  tidyGo: "File them now",
+  trashShort: "Delete",
+  trashTitle: "Move to the Recycle Bin (Delete key). Can be undone.",
+  trashedTitle: "Moved to the Recycle Bin",
+  trashedNote: (name) => `“${name}” is in the Recycle Bin.`,
+  untrashed: "Restored: the file is back.",
+  confirmAll: (n) => `File all ${n} files in their first suggestion?`,
+  confirmAllYes: "Yes, file them all",
+  confirmAllNo: "No",
+  filingAll: (d, n) => `Filing: ${d} of ${n}`,
+  filedMany: (n) => (n === 1 ? "1 file filed" : `${n} files filed`),
+  seeHistory: "See where they went",
+  tidyTitle: (n) => (n > 1 ? `${nen(n)} files are lying around in Downloads` : "1 file is lying around in Downloads"),
+  tidyMore: (n) => (n > 1 ? `${nen(n)} more files not prepared yet in Downloads` : "1 more file not prepared yet in Downloads"),
+  tidyBody: (n) => `Landing reads the ${n} most recent and suggests a folder for each. They stay in Downloads until you click.`,
+  tidyGo: (n) => `Prepare the next ${n}`,
   tidyRunning: (d, n) => `Reading your downloads: ${d} of ${n}`,
-  queuedTitle: (n) => (n > 1 ? `${n} files are waiting to be filed` : "1 file is waiting to be filed"),
+  queuedTitle: (n) => (n > 1 ? `${nen(n)} files are ready to be filed` : "1 file is ready to be filed"),
+  queuedBody: "They're still in Downloads: each one has a suggested folder, you just confirm, one by one or all at once.",
   queuedGo: "File them",
 };
 

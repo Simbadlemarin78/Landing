@@ -17,6 +17,7 @@ export const glyphs = {
   check: svg('<path d="M3.5 8.5l3 3 6-7"/>', 14),
   undo: svg('<path d="M5 6H10a3 3 0 0 1 0 6H7"/><path d="M7 3.5L4.5 6 7 8.5"/>'),
   open: svg('<path d="M9 3h4v4"/><path d="M13 3L7.5 8.5"/><path d="M11.5 9.5V12c0 .6-.4 1-1 1H4c-.6 0-1-.4-1-1V5.5c0-.6.4-1 1-1h2.5"/>'),
+  trash: svg('<path d="M2.8 4.5h10.4"/><path d="M6.3 4.5V3.2c0-.4.3-.7.7-.7h2c.4 0 .7.3.7.7v1.3"/><path d="M4.2 4.5l.6 8.3c0 .4.4.7.8.7h4.8c.4 0 .8-.3.8-.7l.6-8.3"/><path d="M6.8 7v4M9.2 7v4"/>'),
   reveal: svg('<path d="M2 4.5c0-.6.4-1 1-1h3l1.5 1.5H13c.6 0 1 .4 1 1V12c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z"/><path d="M6.5 9h4M9 7l2 2-2 2"/>'),
 };
 
