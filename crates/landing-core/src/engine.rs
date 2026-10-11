@@ -42,6 +42,171 @@ const W_LEARNED_EXT: f32 = 0.8;
 const W_FREQUENCY: f32 = 0.5;
 const W_RECENCY: f32 = 0.4;
 const W_ACTIVITY: f32 = 0.2;
+const W_CONCEPT: f32 = 1.6;
+const W_DATE: f32 = 0.6;
+
+/// Grandes familles de documents : des mots du fichier (nom ou contenu) qui annoncent un
+/// genre de dossier, et les mots que portent ces dossiers. C'est ce qui permet, sans aucun
+/// historique, d'envoyer un devis vers « Administratif » ou une partition vers « Musique ».
+struct Concept {
+    triggers: &'static [&'static str],
+    folders: &'static [&'static str],
+    /// Poids de la famille : faible pour les études, où presque tout le monde a déjà
+    /// beaucoup de dossiers de cours (le contenu et les noms y départagent mieux).
+    weight: f32,
+}
+
+const CONCEPTS: &[Concept] = &[
+    // Papiers
+    Concept {
+        triggers: &[
+            "facture", "devis", "contrat", "attestation", "certificat", "assurance", "impot", "imposition", "banque",
+            "bancaire", "rib", "quittance", "bail", "loyer", "cvec", "caf", "mutuelle", "ameli", "urssaf", "justificatif",
+            "formulaire", "cerfa", "inscription", "scolarite", "identite", "passeport", "naissance", "invoice", "receipt",
+            "contract", "insurance", "tax", "bank", "statement", "certificate", "garantie", "abonnement", "resiliation",
+            "echeancier", "amende", "procuration", "domiciliation",
+        ],
+        folders: &[
+            "administratif", "administrative", "admin", "administration", "papier", "papiers", "paperasse", "factures",
+            "banque", "assurances", "impots", "logement", "contrats", "justificatifs", "paperwork",
+        ],
+        weight: 1.0,
+    },
+    // Cours et études
+    Concept {
+        triggers: &[
+            "cours", "chapitre", "td", "tp", "exercice", "corrige", "correction", "examen", "partiel", "colle", "ds", "dm",
+            "devoir", "lecon", "polycopie", "poly", "amphi", "seminaire", "enonce", "sujet", "revision", "course",
+            "lecture", "homework", "assignment", "exam", "syllabus", "tutorial", "concours", "annale", "annales",
+        ],
+        folders: &[
+            "cours", "etude", "etudes", "ecole", "prepa", "fac", "universite", "hec", "polytechnique", "master", "licence",
+            "semestre", "revision", "revisions", "examens", "colles", "concours", "annales", "school", "courses", "study",
+        ],
+        weight: 0.45,
+    },
+    // Voyages
+    Concept {
+        triggers: &[
+            "billet", "booking", "reservation", "itinerary", "itineraire", "boarding", "embarquement", "vol", "flight", "train",
+            "hotel", "airbnb", "sncf", "ouigo", "trip", "travel", "visa", "voucher", "ferry",
+        ],
+        folders: &["voyage", "voyages", "vacances", "trip", "trips", "travel", "sejour", "sejours"],
+        weight: 1.0,
+    },
+    // Musique
+    Concept {
+        triggers: &[
+            "partition", "trumpet", "trompette", "piano", "guitare", "guitar", "violon", "violin", "saxophone", "flute",
+            "batterie", "drums", "chanson", "song", "chords", "lyrics", "paroles", "solfege",
+        ],
+        folders: &["musique", "music", "partitions", "chansons", "songs", "solfege"],
+        weight: 1.0,
+    },
+    // CV et candidatures
+    Concept {
+        triggers: &["cv", "resume", "curriculum", "motivation", "candidature", "entretien", "interview", "recrutement", "internship", "alternance"],
+        folders: &["cv", "candidatures", "emploi", "job", "jobs", "travail", "stage", "stages", "carriere", "career", "recrutement", "alternance"],
+        weight: 0.9,
+    },
+    // Santé
+    Concept {
+        triggers: &["ordonnance", "medecin", "medical", "vaccination", "vaccin", "radiologie", "hopital", "pharmacie", "prescription"],
+        folders: &["sante", "medical", "health", "medecin"],
+        weight: 1.0,
+    },
+];
+
+/// Correspondance par grande famille (0 à 1) : force de l'annonce dans le fichier, fois
+/// la présence d'un mot de la famille dans le nom du dossier (pleine) ou d'un parent (partielle).
+fn concept_match(sig: &FileSignals, f: &FolderInfo) -> f32 {
+    let mut best = 0.0f32;
+    for c in CONCEPTS {
+        let trig: Vec<String> = c.triggers.iter().map(|w| stem(w)).collect();
+        let mut strength = 0.0f32;
+        if sig.stems.iter().any(|s| trig.contains(s)) {
+            strength = 1.0;
+        } else {
+            // Dans le texte, un mot de la famille compte moins que dans le nom : un article
+            // peut citer un « cours » sans en être un.
+            for k in sig.content.iter().take(10) {
+                if trig.contains(&k.stem) && k.weight >= 0.5 {
+                    strength = strength.max(0.5 * k.weight.min(1.0));
+                }
+            }
+        }
+        if strength <= 0.0 {
+            continue;
+        }
+        let words: Vec<String> = c.folders.iter().map(|w| stem(&crate::text::fold(w))).collect();
+        let place = if f.name_stems.iter().any(|s| words.contains(s)) {
+            1.0
+        } else if f.ancestor_stems.iter().any(|s| words.contains(s)) {
+            0.6
+        } else {
+            0.0
+        };
+        best = best.max(strength * place * c.weight);
+    }
+    best
+}
+
+/// Années (ou plages d'années) portées par le chemin d'un dossier sous sa racine :
+/// « Prépa 2022-2025 » → 2022 à 2025, « Coupe de france Robotique 2027 » → 2027.
+fn folder_years(index: &FolderIndex, f: &FolderInfo) -> Vec<(u32, u32)> {
+    let root = &index.roots[f.root].path;
+    let rel = f.path.strip_prefix(root).unwrap_or(&f.path);
+    let mut out = Vec::new();
+    for comp in rel.components() {
+        let name = comp.as_os_str().to_string_lossy();
+        let years: Vec<u32> = name
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|t| t.len() == 4)
+            .filter_map(|t| t.parse::<u32>().ok())
+            .filter(|y| (1990..=2099).contains(y))
+            .collect();
+        match years.as_slice() {
+            [] => {}
+            [y] => out.push((*y, *y)),
+            ys => out.push((*ys.iter().min().unwrap(), *ys.iter().max().unwrap())),
+        }
+    }
+    out
+}
+
+/// Années du document : dans son nom (sauf un nom d'appareil, dont la date est celle de la
+/// prise de vue, pas du sujet), sinon parmi les mots-clés de son contenu.
+fn document_years(sig: &FileSignals) -> Vec<u32> {
+    let device = sig.stems.iter().any(|s| crate::text::name_term_weight(s) < 0.3 && !crate::text::is_year(s));
+    let mut ys: Vec<u32> = if device { Vec::new() } else { sig.stems.iter().filter(|s| crate::text::is_year(s)).filter_map(|s| s.parse().ok()).collect() };
+    if ys.is_empty() {
+        ys = sig.content.iter().take(20).filter(|k| crate::text::is_year(&k.stem) && k.weight >= 0.3).filter_map(|k| k.stem.parse().ok()).collect();
+    }
+    ys
+}
+
+/// Accord des dates (−0,5 à 1) : l'année du document tombe dans celle du dossier, la
+/// frôle (un compte rendu de 2026 pour la coupe 2027), ou s'en éloigne nettement.
+fn date_match(doc: &[u32], folder: &[(u32, u32)]) -> f32 {
+    if doc.is_empty() || folder.is_empty() {
+        return 0.0;
+    }
+    // Un document plus ancien que la période du dossier est souvent une référence
+    // (annales, sujets d'autres années) : pas de pénalité. Plus récent, il appartient
+    // probablement à une autre période.
+    let accord = |y: u32, (a, b): (u32, u32)| -> f32 {
+        if (a..=b).contains(&y) {
+            1.0
+        } else if y + 1 == a || y == b + 1 {
+            0.3
+        } else if y > b {
+            -0.5
+        } else {
+            0.0
+        }
+    };
+    doc.iter().flat_map(|&y| folder.iter().map(move |&r| accord(y, r))).fold(f32::MIN, f32::max)
+}
 
 pub use crate::zone::is_carrier;
 
@@ -55,7 +220,8 @@ fn source_level_weight(key: &str) -> f32 {
         0.6
     };
     if is_carrier(key) {
-        level * 0.3
+        // Une messagerie mène partout : un indice à peine au-dessus du bruit.
+        level * 0.12
     } else {
         level
     }
@@ -596,6 +762,10 @@ fn score_folder(
         reasons.push(Reason::PastChoices);
     }
 
+    // 5 bis. Grande famille (devis → Administratif) et dates (2026 ↔ « … 2025-2027 »).
+    let concept = info.map(|f| concept_match(sig, f)).unwrap_or(0.0);
+    let date = info.map(|f| date_match(&document_years(sig), &folder_years(index, f))).unwrap_or(0.0);
+
     // 6. Type de fichier. Pour les documents (PDF, Word…), presque tous les dossiers en
     // contiennent : l'extension ne départage rien, seuls des noms explicites comptent.
     let generic_kind = matches!(sig.kind, FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation | FileKind::Other);
@@ -618,6 +788,8 @@ fn score_folder(
         ("contenu_appris", W_LEARNED_CONTENT * lcontent),
         ("type", W_KIND * kind),
         ("ext_apprise", W_LEARNED_EXT * lext),
+        ("famille", W_CONCEPT * concept),
+        ("date", W_DATE * date),
     ];
     let mut evidence: f32 = parts.iter().map(|(_, v)| v).sum();
     // Dossier fabriqué par un programme (espace de travail daté, `Page_files`…) : jamais
@@ -786,42 +958,79 @@ pub fn suggest(
 
     // Deux copies d'un même dossier (Bureau local et Bureau dans OneDrive) : une seule
     // proposition, la plus active, pour ne pas gaspiller une place.
-    // « Desktop » (dossier système) et « Bureau » (copie dans OneDrive) sont le même nom.
+    // On compare le chemin sous la racine, en tenant « OneDrive › Bureau › X » pour
+    // « Bureau › X » ; deux dossiers de même nom ailleurs (« Bureau › Travail › Colle » et
+    // « Bureau › Administratif › Travail › Colle ») restent bien distincts.
     let canon = |n: &str| -> String {
         let f = crate::text::fold(n);
         match f.as_str() {
             "desktop" => "bureau".to_string(),
             "pictures" => "images".to_string(),
             "music" => "musique".to_string(),
+            "videos" => "videos".to_string(),
             _ => f,
         }
     };
     let twin_key = |p: &Path| -> String {
-        let name = p.file_name().map(|n| canon(&n.to_string_lossy())).unwrap_or_default();
-        let parent = p.parent().and_then(|q| q.file_name()).map(|n| canon(&n.to_string_lossy())).unwrap_or_default();
-        format!("{parent}/{name}")
+        let Some(i) = index.find(p) else { return crate::scan::path_key(p) };
+        let root = &index.roots[index.folders[i].root];
+        let rel: Vec<String> = p.strip_prefix(&root.path).map(|r| r.components().map(|c| canon(&c.as_os_str().to_string_lossy())).collect()).unwrap_or_default();
+        // Racine nommée par son rôle (Bureau, Images…), sauf pour un nuage où le premier
+        // niveau (« Bureau », « Documents ») joue ce rôle.
+        let (head, rest): (String, &[String]) = match root.role {
+            crate::scan::RootRole::Cloud if !rel.is_empty() => (rel[0].clone(), &rel[1..]),
+            crate::scan::RootRole::Cloud => ("cloud".into(), &rel[..]),
+            _ => (canon(&root.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), &rel[..]),
+        };
+        format!("{head}/{}", rest.join("/"))
     };
     let activity = |p: &Path| index.find(p).map(|i| index.folders[i].modified_secs).unwrap_or(0);
+    // Copie plus ancienne d'un dossier déplacé ailleurs (« OneDrive › Bureau › Physique »
+    // et « Bureau › Prépa › Physique ») : même nom, mêmes fichiers pour l'essentiel.
+    let near_twin = |a: &Path, b: &Path| -> bool {
+        let (Some(ia), Some(ib)) = (index.find(a), index.find(b)) else { return false };
+        let (fa, fb) = (&index.folders[ia], &index.folders[ib]);
+        let name = |p: &Path| p.file_name().map(|n| canon(&n.to_string_lossy())).unwrap_or_default();
+        if name(a) != name(b) || fa.recent_names.len() < 2 || fb.recent_names.len() < 2 {
+            return false;
+        }
+        let shared = fa.recent_names.iter().filter(|n| fb.recent_names.contains(n)).count();
+        shared * 10 >= fa.recent_names.len().min(fb.recent_names.len()) * 6
+    };
+    let used = |p: &Path| learned.usage.contains_key(&path_key(p));
     let mut folders: Vec<Suggestion> = Vec::new();
     for cand in all.iter().filter(|s| s.evidence >= MIN_EVIDENCE) {
-        if folders.len() >= k {
-            break;
-        }
         let tk = twin_key(&cand.path);
-        match folders.iter().position(|f| twin_key(&f.path) == tk) {
+        match folders.iter().position(|f| twin_key(&f.path) == tk || near_twin(&f.path, &cand.path)) {
             Some(i) => {
-                // Même score à peu près : on garde la copie la plus récemment active.
-                if (folders[i].score - cand.score).abs() < 0.05 && activity(&cand.path) > activity(&folders[i].path) {
-                    folders[i] = cand.clone();
+                // Deux copies : celle que l'utilisateur a déjà choisie, sinon la plus active.
+                // À égalité, la copie locale plutôt que celle du nuage (souvent une sauvegarde
+                // de l'ancien Bureau).
+                let in_cloud = |p: &Path| index.find(p).map(|j| index.roots[index.folders[j].root].role == crate::scan::RootRole::Cloud).unwrap_or(false);
+                let (an, ao) = (activity(&cand.path), activity(&folders[i].path));
+                let keep_new = match (used(&cand.path), used(&folders[i].path)) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ if an > ao + 86_400 => true,
+                    _ if ao > an + 86_400 => false,
+                    _ => in_cloud(&folders[i].path) && !in_cloud(&cand.path),
+                };
+                if keep_new {
+                    let score = folders[i].score.max(cand.score);
+                    folders[i] = Suggestion { score, ..cand.clone() };
                 }
             }
-            None => folders.push(cand.clone()),
+            None if folders.len() < k => folders.push(cand.clone()),
+            None => {}
         }
     }
     // Une racine (« Bureau », « Documents ») n'est qu'un repli : elle ne dispense pas de
     // proposer un nouveau dossier quand rien de précis ne colle.
     let is_root = |p: &Path| index.find(p).map(|i| index.folders[i].depth == 0).unwrap_or(false);
-    let best_evidence = folders.iter().find(|s| !is_root(&s.path)).map(|s| s.evidence).unwrap_or(0.0);
+    // Une simple famille (« c'est un papier administratif ») oriente, mais ne dit pas
+    // qu'il existe déjà un dossier pour ce sujet : on propose aussi d'en créer un.
+    let specific = |s: &Suggestion| s.evidence - s.parts.iter().filter(|(k, _)| *k == "famille").map(|(_, v)| *v).sum::<f32>();
+    let best_evidence = folders.iter().find(|s| !is_root(&s.path)).map(specific).unwrap_or(0.0);
 
     // Repli : la racine adaptée au type de fichier.
     if folders.len() < k {
@@ -1190,6 +1399,8 @@ mod tests {
         let (t, idx) = fixture();
         let s = go(&idx, &Learned::default(), &FileSignals::new("Devis plombier salle de bain.pdf", None));
         assert!(!s.confident);
+        // Un devis est un papier : Administratif d'abord, et un dossier « Devis » à créer.
+        assert_eq!(names(&s, t.path())[0], "Documents/Administratif");
         let nf = s.new_folder.expect("nouveau dossier proposé");
         assert_eq!(nf.name, "Devis");
         assert_eq!(nf.parent, t.path().join("Documents"));

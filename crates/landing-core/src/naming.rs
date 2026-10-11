@@ -435,6 +435,11 @@ pub fn is_generic_word(token: &str) -> bool {
     GENERIC_WORDS.contains(&token)
 }
 
+/// Même chose pour une racine de mot (`readm` pour `README`).
+pub fn is_generic_word_stem(st: &str) -> bool {
+    GENERIC_WORDS.iter().any(|w| crate::text::stem(w) == st)
+}
+
 /// Vrai si le nom ne contient aucun mot porteur de sens (`document.pdf`, `scan_0042`, `1696943023.pdf`).
 pub fn is_generic_stem(stem: &str) -> bool {
     let toks = tokens(stem);

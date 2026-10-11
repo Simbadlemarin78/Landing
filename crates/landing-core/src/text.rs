@@ -215,7 +215,7 @@ pub fn is_device_word(word: &str) -> bool {
 pub fn name_term_weight(stem_: &str) -> f32 {
     if is_year(stem_) {
         0.35
-    } else if DEVICE_WORDS.iter().any(|w| stem(w) == stem_) {
+    } else if DEVICE_WORDS.iter().any(|w| stem(w) == stem_) || crate::naming::is_generic_word_stem(stem_) {
         0.2
     } else {
         1.0
