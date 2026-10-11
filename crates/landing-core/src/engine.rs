@@ -44,6 +44,12 @@ const W_RECENCY: f32 = 0.4;
 const W_ACTIVITY: f32 = 0.2;
 const W_CONCEPT: f32 = 1.6;
 const W_DATE: f32 = 0.6;
+/// Apport du titre du document à la ressemblance de nom : quand le nom ne dit rien
+/// (`m09mm1cb`, `WhatsApp Image…`), puis quand il parle déjà (mesuré sur l'historique réel :
+/// au-delà, le titre d'un sujet de concours tire vers le dossier du concours plutôt que
+/// vers celui du devoir où il a servi).
+const TITLE_GAIN_BARE: f32 = 0.6;
+const TITLE_GAIN_INFORMATIVE: f32 = 0.3;
 
 /// Grandes familles de documents : des mots du fichier (nom ou contenu) qui annoncent un
 /// genre de dossier, et les mots que portent ces dossiers. C'est ce qui permet, sans aucun
@@ -124,7 +130,7 @@ fn concept_match(sig: &FileSignals, f: &FolderInfo) -> f32 {
     for c in CONCEPTS {
         let trig: Vec<String> = c.triggers.iter().map(|w| stem(w)).collect();
         let mut strength = 0.0f32;
-        if sig.stems.iter().any(|s| trig.contains(s)) {
+        if sig.name_and_title().any(|s| trig.contains(s)) {
             strength = 1.0;
         } else {
             // Dans le texte, un mot de la famille compte moins que dans le nom : un article
@@ -180,7 +186,10 @@ fn document_years(sig: &FileSignals) -> Vec<u32> {
     let device = sig.stems.iter().any(|s| crate::text::name_term_weight(s) < 0.3 && !crate::text::is_year(s));
     let mut ys: Vec<u32> = if device { Vec::new() } else { sig.stems.iter().filter(|s| crate::text::is_year(s)).filter_map(|s| s.parse().ok()).collect() };
     if ys.is_empty() {
-        ys = sig.content.iter().take(20).filter(|k| crate::text::is_year(&k.stem) && k.weight >= 0.3).filter_map(|k| k.stem.parse().ok()).collect();
+        ys = sig.title_stems.iter().filter(|s| crate::text::is_year(s)).filter_map(|s| s.parse().ok()).collect();
+    }
+    if ys.is_empty() {
+        ys = sig.text_years.clone();
     }
     ys
 }
@@ -249,6 +258,14 @@ pub struct FileSignals {
     pub host: Option<String>,
     /// Mots-clés du contenu du fichier (vide si illisible ou pas encore lu).
     pub content: Vec<Keyword>,
+    /// Racines des mots de sujet du titre du document, absents du nom (« Gyropode Segway »
+    /// pour `TD_MSA_01_GYR.pdf`), s'il est connu. Les mots de genre (« corrigé »,
+    /// « exercices ») en sont exclus : ils rapprocheraient de trop de dossiers.
+    pub title_stems: Vec<String>,
+    /// Tous les mots du titre, genre compris (pour les grandes familles : « Attestation… »).
+    pub title_all: Vec<String>,
+    /// Années les plus citées dans le texte du document.
+    pub text_years: Vec<u32>,
 }
 
 impl FileSignals {
@@ -261,7 +278,28 @@ impl FileSignals {
             sources: host.map(source_keys_for_host).unwrap_or_default(),
             host: host.map(|h| h.to_string()),
             content: Vec::new(),
+            title_stems: Vec::new(),
+            title_all: Vec::new(),
+            text_years: Vec::new(),
         }
+    }
+
+    /// Titre du document : ses mots rejoignent ceux du nom pour la comparaison avec les dossiers.
+    pub fn with_title(mut self, title: Option<&str>) -> FileSignals {
+        self.title_all = title.map(stems).unwrap_or_default();
+        self.title_stems = self.title_all.iter().filter(|s| !self.stems.contains(s) && !crate::naming::is_doc_type_stem(s)).cloned().collect();
+        self
+    }
+
+    /// Années tirées du texte (voir [`crate::text::years_in_text`]).
+    pub fn with_text_years(mut self, years: Vec<u32>) -> FileSignals {
+        self.text_years = years;
+        self
+    }
+
+    /// Mots du nom puis du titre (genre compris).
+    fn name_and_title(&self) -> impl Iterator<Item = &String> {
+        self.stems.iter().chain(self.title_all.iter())
     }
 
     pub fn with_sources(mut self, sources: Vec<String>) -> FileSignals {
@@ -700,6 +738,11 @@ fn score_folder(
 ) -> Suggestion {
     let key = path_key(path);
     let name_terms: Vec<(String, f32)> = sig.stems.iter().map(|s| (s.clone(), 1.0)).collect();
+    // Le titre du document s'ajoute au nom sans jamais le diluer : pleinement si le nom ne
+    // dit rien (`m09mm1cb`, `WhatsApp Image…`, `TD MSA 01`), en appoint sinon.
+    let title_terms: Vec<(String, f32)> = sig.title_stems.iter().map(|s| (s.clone(), 1.0)).collect();
+    let bare_name = name_informativeness(index, &sig.stems) < 0.5 || sig.stems.iter().all(|s| s.chars().count() <= 3);
+    let title_gain = if bare_name { TITLE_GAIN_BARE } else { TITLE_GAIN_INFORMATIVE };
     let content_terms: Vec<(String, f32)> = sig.content.iter().take(CONTENT_TERMS).map(|k| (k.stem.clone(), k.weight)).collect();
     let word_of = |s: &str| sig.content.iter().find(|k| k.stem == s).map(|k| k.word.clone()).unwrap_or_else(|| s.to_string());
     let mut reasons = Vec::new();
@@ -718,8 +761,16 @@ fn score_folder(
     let name_info = name_informativeness(index, &sig.stems);
     let (lex, lex_label, lex_files, matched) = match info {
         Some(f) => {
-            let (l, ll, lf, m) = lexical(index, &name_terms, f);
-            (l * name_info, ll * name_info, lf * name_info, m)
+            let (l, ll, lf, mut m) = lexical(index, &name_terms, f);
+            let (l, ll, lf) = (l * name_info, ll * name_info, lf * name_info);
+            if title_terms.is_empty() {
+                (l, ll, lf, m)
+            } else {
+                let (tl, tll, tlf, tm) = lexical(index, &title_terms, f);
+                m.extend(tm);
+                let add = |a: f32, b: f32| a + title_gain * b * (1.0 - a);
+                (add(l, tl), add(ll, tll), add(lf, tlf), m)
+            }
         }
         None => (0.0, 0.0, 0.0, Vec::new()),
     };
@@ -747,7 +798,12 @@ fn score_folder(
     // 4. Contenu ↔ contenu des documents du dossier
     let (cos, shared) = content_index.similarity(&key, &sig.content);
     // En dessous de 0,08, la ressemblance de contenu relève du hasard.
-    let deep = ((cos - 0.08) * 2.2).clamp(0.0, 1.0);
+    let mut deep = ((cos - 0.08) * 2.2).clamp(0.0, 1.0);
+    // Une racine ou un dossier fourre-tout (« Documents ») mêle tous les sujets : sa
+    // ressemblance de contenu compte moitié.
+    if info.map(|f| f.depth == 0 || crate::scan::is_container_name(&f.name_stems)).unwrap_or(false) {
+        deep *= 0.5;
+    }
     if deep > 0.25 && !shared.is_empty() {
         reasons.push(Reason::SimilarContent(shared));
     }
@@ -769,16 +825,23 @@ fn score_folder(
     // 6. Type de fichier. Pour les documents (PDF, Word…), presque tous les dossiers en
     // contiennent : l'extension ne départage rien, seuls des noms explicites comptent.
     let generic_kind = matches!(sig.kind, FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation | FileKind::Other);
+    let media_root = info.map(|f| f.depth == 0 && media_role_matches(index.roots[f.root].role, sig.kind)).unwrap_or(false);
     let kind = info
         .map(|f| {
             let share = if generic_kind { 0.0 } else { ext_share(&sig.ext, f) * 0.8 };
-            kind_affinity(sig.kind, f).max(share)
+            // La racine Musique pour un MP3, Images pour une photo : leur place naturelle.
+            let role = if media_root { 0.85 } else { 0.0 };
+            kind_affinity(sig.kind, f).max(share).max(role)
         })
         .unwrap_or(0.0);
     if kind >= 0.5 {
         reasons.push(Reason::SameType);
     }
 
+    // La date départage des dossiers déjà indiqués ; seule, elle ne désigne rien (un
+    // README qui cite 2025 n'a rien à faire dans « Prépa 2022-2025 »).
+    let other = W_SOURCE * source + W_DEEP * deep + W_LEARNED_STEMS * lstems + W_LEXICAL * lex + W_CONTENT_LABELS * content_labels + W_LEARNED_CONTENT * lcontent + W_CONCEPT * concept;
+    let date = if date > 0.0 { date * (other / 1.5).clamp(0.0, 1.0) } else { date };
     let parts = vec![
         ("source", W_SOURCE * source),
         ("contenu_dossier", W_DEEP * deep),
@@ -813,8 +876,9 @@ fn score_folder(
     if let Some(f) = info {
         let age_days = now_secs.saturating_sub(f.modified_secs) as f32 / 86_400.0;
         habit += W_ACTIVITY * (-age_days / 60.0).exp();
-        // Racine, ou dossier au nom de racine (« Documents » dans OneDrive) : trop vague.
-        if f.depth == 0 || crate::scan::is_container_name(&f.name_stems) {
+        // Racine, ou dossier au nom de racine (« Documents » dans OneDrive) : trop vague,
+        // sauf la racine Musique, Images ou Vidéos pour un fichier de ce type.
+        if (f.depth == 0 || crate::scan::is_container_name(&f.name_stems)) && !media_root {
             penalty += 0.3;
         }
         if f.is_code_project {
@@ -899,7 +963,7 @@ const KEYWORD_FOLDERS: &[(&str, &str)] = &[
 /// puis le site, puis le type de fichier.
 fn new_folder_name(sig: &FileSignals) -> String {
     let content_stems: Vec<String> = sig.content.iter().take(5).map(|k| k.stem.clone()).collect();
-    for s in sig.stems.iter().chain(content_stems.iter()) {
+    for s in sig.name_and_title().chain(content_stems.iter()) {
         if let Some((_, name)) = KEYWORD_FOLDERS.iter().find(|(k, _)| stem(k) == *s) {
             return name.to_string();
         }
@@ -917,6 +981,11 @@ fn new_folder_name(sig: &FileSignals) -> String {
         }
     }
     sig.kind.default_folder_name().to_string()
+}
+
+/// La racine Musique, Images ou Vidéos correspond-elle au type du fichier ?
+fn media_role_matches(role: RootRole, kind: FileKind) -> bool {
+    matches!((role, kind), (RootRole::Music, FileKind::Audio) | (RootRole::Pictures, FileKind::Image) | (RootRole::Videos, FileKind::Video))
 }
 
 /// Racine adaptée au type de fichier (Images pour une photo…), sinon Documents, sinon la première.

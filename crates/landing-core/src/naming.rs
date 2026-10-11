@@ -275,14 +275,48 @@ fn rewrite_device_name(stem: &str, kind: FileKind) -> Option<String> {
     Some(out)
 }
 
+/// Grandes villes (gares, billets) : elles gardent leur majuscule dans un nom remis en casse.
+const CITIES: &[&str] = &[
+    "paris", "lyon", "marseille", "toulouse", "nice", "nantes", "strasbourg", "montpellier", "bordeaux", "lille",
+    "rennes", "reims", "toulon", "grenoble", "dijon", "angers", "nimes", "brest", "tours", "amiens", "limoges",
+    "annecy", "perpignan", "metz", "besancon", "orleans", "rouen", "caen", "nancy", "avignon", "cannes", "antibes",
+    "versailles", "palaiseau", "london", "londres", "bruxelles", "geneve", "lausanne", "barcelone", "madrid", "rome",
+    "milan", "berlin", "munich", "amsterdam", "new", "york",
+];
+
 /// Mots courts gardés en minuscules lors de la remise en casse d'un nom TOUT EN MAJUSCULES.
 const LOWER_SMALL_WORDS: &[&str] = &[
     "de", "du", "des", "la", "le", "les", "et", "en", "au", "aux", "un", "une", "a", "l", "d", "of",
-    "the", "and", "to", "for", "in", "on",
+    "the", "and", "to", "for", "in", "on", "ans", "an", "par", "sur", "pour", "sans", "avec", "est", "son",
+    "sa", "ses", "mon", "ma", "mes", "ton", "ta", "tes", "nos", "vos", "qui", "que", "ou", "not", "but", "all",
+    "new", "key", "our", "you", "its", "was", "are", "can", "how", "why", "who", "top", "art", "law", "war",
 ];
 
-/// `TITRE DU RAPPORT DE STAGE` → `Titre du rapport de stage` ; `DM ANGLAIS VF` → `DM anglais VF`.
-/// Les mots de 3 lettres ou moins sont supposés être des sigles et restent en majuscules.
+/// Sigle probable (`DM`, `EDF`, `MP`, `PSI`) dans un nom tout en majuscules : court et
+/// presque sans voyelle. `KEY`, `ANS`, `TITRE` sont des mots.
+fn looks_like_acronym(part: &str) -> bool {
+    // Référence ou code (`K7QZPX`, `17H08`, `DS4`) : intouchable.
+    if part.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // Entre parenthèses (`(XEULCR)`), c'est un code d'épreuve.
+    if part.starts_with('(') && part.ends_with(')') && part.chars().count() <= 8 {
+        return true;
+    }
+    let letters: Vec<char> = part.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.len() <= 2 {
+        return true;
+    }
+    // Sans aucune voyelle (`SSZMZH`, `CNC`), ce n'est pas un mot.
+    if letters.len() <= 8 && !letters.iter().any(|c| "AEIOUYÀÂÄÉÈÊËÎÏÔÖÙÛÜaeiouy".contains(*c)) {
+        return true;
+    }
+    let vowels = letters.iter().filter(|c| "aeiouyAEIOUYÀÂÄÉÈÊËÎÏÔÖÙÛÜ".contains(**c)).count();
+    (letters.len() <= 3 && vowels <= 1) || (letters.len() <= 5 && vowels == 0)
+}
+
+/// `TITRE DU RAPPORT DE STAGE` → `Titre du rapport de stage` ; `DM ANGLAIS VF` → `DM anglais VF` ;
+/// `2023 MP-MPI-PC RAPPORT ORAL` → `2023 MP-MPI-PC rapport oral`.
 fn unshout(s: &str) -> String {
     let letters: Vec<char> = s.chars().filter(|c| c.is_alphabetic()).collect();
     let all_upper = !letters.is_empty() && letters.iter().all(|c| c.is_uppercase());
@@ -290,18 +324,42 @@ fn unshout(s: &str) -> String {
     if !all_upper || long_words == 0 || s.split_whitespace().count() < 2 {
         return s.to_string();
     }
-    let words: Vec<String> = s
-        .split(' ')
-        .map(|w| {
-            let n = w.chars().filter(|c| c.is_alphabetic()).count();
+    let raw: Vec<&str> = s.split(' ').collect();
+    // Prénoms et villes connus gardent leur majuscule, et le nom de famille collé au prénom aussi.
+    let proper = |w: &str| {
+        let f = fold(w.trim_matches(|c: char| !c.is_alphabetic()));
+        FIRST_NAMES.contains(&f.as_str()) || CITIES.contains(&f.as_str())
+    };
+    let words: Vec<String> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
             let lw = w.to_lowercase();
-            if LOWER_SMALL_WORDS.contains(&fold(&lw).as_str()) {
-                lw
-            } else if n <= 3 {
-                w.to_string()
-            } else {
-                lw
+            let bare = fold(&lw);
+            let bare = bare.trim_matches(|c: char| !c.is_alphanumeric());
+            if LOWER_SMALL_WORDS.contains(&bare) {
+                return lw;
             }
+            let near_first_name = |j: Option<usize>| {
+                j.and_then(|j| raw.get(j)).map(|n| FIRST_NAMES.contains(&fold(n).as_str())).unwrap_or(false)
+            };
+            let has_vowel = fold(w).chars().any(|c| "aeiouy".contains(c));
+            if proper(w) || ((near_first_name(i.checked_sub(1)) || near_first_name(Some(i + 1))) && w.chars().all(|c| c.is_alphabetic()) && w.chars().count() >= 3 && has_vowel) {
+                return w.split('-').map(|p| capitalize_first(&p.to_lowercase())).collect::<Vec<_>>().join("-");
+            }
+            // Mot composé : chaque partie garde ses majuscules si c'est un sigle (`MP-PC`).
+            w.split('-')
+                .map(|p| {
+                    if looks_like_acronym(p) {
+                        p.to_string()
+                    } else if proper(p) {
+                        capitalize_first(&p.to_lowercase())
+                    } else {
+                        p.to_lowercase()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("-")
         })
         .collect();
     capitalize_first(&words.join(" "))
@@ -320,7 +378,14 @@ fn expand_compact_dates(s: &str) -> String {
             }
             let run: String = chars[i..j].iter().collect();
             if let Some(d) = Date::from_compact(&run) {
+                if out.chars().last().map(|c| c.is_alphabetic()).unwrap_or(false) {
+                    out.push(' ');
+                }
                 out.push_str(&d.iso());
+                // « 19930315rioulthese » → « 1993-03-15 rioulthese »
+                if chars.get(j).map(|c| c.is_alphabetic()).unwrap_or(false) {
+                    out.push(' ');
+                }
             } else {
                 out.push_str(&run);
             }
@@ -367,21 +432,80 @@ pub fn sanitize_component(s: &str) -> String {
     out
 }
 
+/// Identifiant de site de partage en tête (`184869437-Electromagnetisme-MP`,
+/// `624901715-1001-Questions`) : retiré s'il reste des mots après.
+fn strip_id_prefix(s: &str) -> String {
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let rest = &s[digits.len()..];
+    let sep = rest.chars().next();
+    let rest_letters = rest.chars().filter(|c| c.is_alphabetic()).count();
+    if (6..=10).contains(&digits.len()) && matches!(sep, Some('-' | '_' | ' ')) && Date::from_compact(&digits).is_none() && rest_letters >= 4 {
+        rest[1..].trim_start_matches(['-', '_', ' ']).to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Mentions de téléchargement en fin de nom : `PDF`, `compressed`, `(Z-Library)`, `Z-lib.org`.
+fn strip_junk_suffix(s: &str) -> String {
+    let mut t = s.trim().to_string();
+    loop {
+        let low = fold(&t);
+        let mut cut = None;
+        for junk in [" (z-library)", " z-library", " z library", " z-lib org", " z lib org", " z-lib", " libgen lc", " libgen li", " libgen", " pdf fr", " pdf", " compressed", " compress", " compresse"] {
+            if low.ends_with(junk) && t.chars().count() > junk.chars().count() + 3 {
+                cut = Some(t.chars().count() - junk.chars().count());
+                break;
+            }
+        }
+        match cut {
+            Some(n) => t = t.chars().take(n).collect::<String>().trim_end().to_string(),
+            None => return t,
+        }
+    }
+}
+
+/// Noms passés par des entités HTML (`l39insoutenable-leacutegegravereteacute`) :
+/// `l'insoutenable légèreté`. On ne touche à rien sans entité nommée nette.
+fn entity_slug_decode(s: &str) -> String {
+    const ENTITIES: &[(&str, &str)] = &[
+        ("eacute", "é"), ("egrave", "è"), ("ecirc", "ê"), ("euml", "ë"), ("agrave", "à"), ("acirc", "â"), ("ccedil", "ç"),
+        ("ocirc", "ô"), ("icirc", "î"), ("iuml", "ï"), ("ucirc", "û"), ("ugrave", "ù"), ("rsquo", "'"),
+    ];
+    if !ENTITIES.iter().any(|(e, _)| s.contains(e)) {
+        return s.to_string();
+    }
+    let mut out = s.to_string();
+    for (e, c) in ENTITIES {
+        out = out.replace(e, c);
+    }
+    // « l39 », « d39 », « qu39 » : apostrophe codée &#39;
+    for p in ["l", "d", "j", "n", "s", "c", "m", "t", "qu", "L", "D"] {
+        out = out.replace(&format!("{p}39"), &format!("{p}'"));
+    }
+    out
+}
+
 /// Nettoie la racine d'un nom de fichier, sans rien inventer.
 pub fn clean_stem(stem: &str, kind: FileKind) -> String {
-    let decoded = underscore_decode(stem).unwrap_or_else(|| percent_decode(stem));
-    let stripped = strip_copy_markers(&decoded);
+    let composed = crate::text::compose(stem);
+    let decoded = underscore_decode(&composed).unwrap_or_else(|| percent_decode(&composed));
+    let decoded = entity_slug_decode(&decoded);
+    let stripped = strip_id_prefix(&strip_copy_markers(&decoded));
 
     if let Some(device) = rewrite_device_name(&stripped, kind) {
         return sanitize_component(&device);
     }
 
+    // Tirets séparateurs de mots si le nom n'a pas d'espaces et que les tirets dominent
+    // les soulignés (`Physique-en-PCPC-Le-Cours_compressed`), pas dans `Banque_X-ÉNS_2011`.
+    let hyphens_separate = !stripped.contains(' ') && (stripped.matches('-').count() > stripped.matches('_').count() || !stripped.contains('_'));
     let mut s = stripped.replace('_', " ");
     if !s.contains(' ') && s.matches('+').count() >= 1 {
         s = s.replace('+', " ");
     }
     // Points et tirets utilisés comme séparateurs de mots (mais pas entre chiffres).
-    let has_spaces = s.contains(' ');
+    let has_spaces = !hyphens_separate;
     let chars: Vec<char> = s.chars().collect();
     let mut rebuilt = String::with_capacity(s.len());
     for (i, &c) in chars.iter().enumerate() {
@@ -396,12 +520,17 @@ pub fn clean_stem(stem: &str, kind: FileKind) -> String {
     }
     let s = expand_compact_dates(&rebuilt);
 
-    // Retire les identifiants techniques (hash, horodatages).
-    let kept: Vec<&str> = s
-        .split(' ')
-        .filter(|w| !w.is_empty() && !(w.chars().all(|c| c.is_alphanumeric()) && is_noise_chunk(w)))
-        .collect();
-    let mut s = kept.join(" ");
+    // Retire les identifiants techniques (hash, horodatages, UUID), y compris collés par
+    // des points ou des tirets (`5b0694dad0ab13.4763728315271579788547`).
+    let noise_word = |w: &str| {
+        let chunks: Vec<&str> = w.split(|c: char| !c.is_alphanumeric()).filter(|c| !c.is_empty()).collect();
+        let uuid_part = |c: &str| c.len() >= 4 && c.chars().all(|ch| ch.is_ascii_hexdigit()) && c.chars().any(|ch| ch.is_ascii_digit()) && c.chars().any(|ch| ch.is_ascii_alphabetic());
+        !chunks.is_empty()
+            && chunks.iter().any(|c| is_noise_chunk(c))
+            && chunks.iter().all(|c| is_noise_chunk(c) || uuid_part(c) || (c.chars().all(|ch| ch.is_ascii_digit()) && c.len() >= 4))
+    };
+    let kept: Vec<&str> = s.split(' ').filter(|w| !w.is_empty() && !noise_word(w)).collect();
+    let mut s = strip_junk_suffix(&kept.join(" "));
     s = s.trim_matches(|c: char| c == '-' || c == ' ' || c == '.').to_string();
     while s.contains("- -") {
         s = s.replace("- -", "-");
@@ -493,14 +622,300 @@ pub fn is_meaningless_stem(stem: &str) -> bool {
         })
 }
 
-/// Début de ligne qui n'introduit pas un titre (formules, mentions, adresses).
+/// Début de ligne qui n'introduit pas un titre (formules, mentions, adresses,
+/// signatures, consignes, messages de logiciels).
 const NOT_A_TITLE: &[&str] = &[
     "page ", "this is", "dear ", "bonjour", "madame", "monsieur", "objet", "ref ", "réf", "date", "tel", "tél",
     "http", "www", "copyright", "©", "imprim", "print", "généré", "generated", "voucher", "invoice no", "n°",
     "version", "draft", "brouillon", "confidentiel", "confidential", "sommaire", "table des matières", "contents",
     "name", "surname", "first name", "last name", "nom :", "nom et prénom", "prénom", "email", "e-mail", "mail :",
-    "phone", "téléphone", "address", "adresse",
+    "phone", "téléphone", "address", "adresse", "by ", "par ", "auteur", "author", "credit", "crédit", "photo :",
+    "source", "powered by", "please wait", "see profile", "for further", "if this message", "loading",
+    "tournez la page", "t.s.v.p", "s.v.p", "ceci est", "valable", "numéro", "numero", "reference", "référence",
+    "professeur", "prof.", "lieutenant", "colonel", "capitaine", "commandant", "général ", "l'ingénieur",
+    "l’ingénieur", "docteur", "dr ", "mme ", "m. ", "mr ", "mrs ", "ms ", "cher ", "chère ", "hello", "salut",
+    "merci", "durée", "duree", "duration", "cordialement", "best regards", "amitiés", "bisous", "summarize", "answer the", "read the",
 ];
+
+/// Premiers mots d'un en-tête d'établissement (« Lycée Victor-Hugo », « École polytechnique ») :
+/// il revient sur tous les documents de l'école, il ne dit pas lequel c'est.
+const INSTITUTION_HEADS: &[&str] = &[
+    "lycee", "ecole", "ecoles", "universite", "universites", "university", "institut", "institute", "laboratoire",
+    "academie", "ministere", "faculte", "departement", "prefecture", "mairie", "rectorat", "ens", "ensta", "hec",
+    "polytechnique", "sorbonne", "classe", "classes", "filiere", "filieres", "campus", "service", "direction",
+];
+
+/// Mots qui disent la nature d'un document : un titre qui en contient un est rarement un en-tête.
+const DOC_TYPE_WORDS: &[&str] = &[
+    "rapport", "compte", "rendu", "corrige", "correction", "enonce", "sujet", "devoir", "examen", "epreuve",
+    "composition", "cours", "td", "tp", "exercices", "fiche", "synthese", "resume", "memoire", "these",
+    "attestation", "certificat", "facture", "contrat", "convention", "releve", "bulletin", "planning",
+    "programme", "reglement", "convocation", "billet", "recu", "avis", "notice", "guide", "manuel",
+    "questionnaire", "formulaire", "dossier", "lettre", "proces", "dm", "ds", "annales",
+    "concours", "admission", "admissibilite", "resultats", "classement", "colle", "colles", "oraux", "oral",
+    "polycopie", "chapitre", "lecon", "cv", "curriculum", "report", "exam", "homework", "lecture", "syllabus",
+    "invoice", "contract", "statement", "ticket", "booking", "itinerary", "certificate", "application",
+];
+
+/// Premiers mots d'un intertitre (« Partie I », « Exercice 2 », « Notations ») :
+/// le document commence par là, mais ce n'est pas son titre.
+const SECTION_WORDS: &[&str] = &[
+    "partie", "section", "exercice", "exercise", "question", "questions", "annexe", "appendix", "document",
+    "introduction", "conclusion", "notations", "notation", "preambule", "prerequis", "preface", "avant",
+    "remerciements", "acknowledgements", "abstract", "debut", "fin", "premiere", "deuxieme", "seconde",
+    "troisieme", "part", "chapter",
+];
+
+/// Voies d'une adresse (« 16 avenue d'Aligre », « Boulevard des Maréchaux »).
+const STREET_WORDS: &[&str] = &["rue", "avenue", "av", "boulevard", "bd", "chemin", "allee", "impasse", "quai", "route", "square", "voie"];
+
+/// Prénoms courants (français et anglais) : une ligne faite d'un prénom et de noms
+/// propres est une signature ou un auteur, pas un titre.
+const FIRST_NAMES: &[&str] = &[
+    "adam", "adrien", "agathe", "alain", "alexandre", "alexis", "alice", "alicia", "aline", "amandine", "ambroise",
+    "amelie", "anais", "andre", "anne", "antoine", "arnaud", "arthur", "audrey", "aurelien", "axel", "baptiste",
+    "benjamin", "benoit", "bernard", "bertrand", "camille", "caroline", "catherine", "cecile", "celine", "charles",
+    "charlotte", "chloe", "christian", "christine", "christophe", "claire", "claude", "clement", "constance",
+    "corinne", "cyril", "damien", "daniel", "david", "denis", "didier", "dominique", "elisabeth", "eloise", "emile",
+    "emilie", "emma", "emmanuel", "emmanuelle", "eric", "etienne", "eva", "fabien", "fabrice", "florence", "florian",
+    "francois", "francoise", "frederic", "gabriel", "gaspard", "gerard", "gilles", "guillaume", "helene", "henri",
+    "herve", "hubert", "hugo", "ines", "isabelle", "jacques", "jean", "jeanne", "jerome", "joseph", "jules",
+    "julia", "julie", "julien", "juliette", "justine", "karim", "laura", "laure", "laurent", "lea", "leo", "leon",
+    "lisa", "louis", "louise", "luc", "lucas", "lucie", "manon", "marc", "margaux", "marie", "marine", "mathieu",
+    "mathilde", "matthieu", "maxime", "michel", "mohamed", "mustapha", "nathalie", "nicolas", "noe", "olivier",
+    "pascal", "patrick", "paul", "pauline", "philippe", "pierre", "quentin", "raphael", "remi", "robert",
+    "romain", "sacha", "samuel", "sandrine", "sarah", "sebastien", "serge", "simon", "solal", "sophie",
+    "stephane", "sylvie", "theo", "thibault", "thierry", "thomas", "tristan", "valentin", "valerie", "victor",
+    "vincent", "violette", "virginie", "xavier", "yann", "yves", "zacharie", "zoe", "james", "john", "robert",
+    "michael", "william", "richard", "mark", "george", "edward", "peter", "anna", "mary", "elizabeth", "sarah",
+    "emily", "jennifer", "susan", "steven", "andrew", "kevin", "brian", "jason", "matthew", "ryan", "eric",
+];
+
+/// Ponctuation tolérée seule entre deux parties d'un titre (« Rapport – 2024 »).
+fn is_title_separator(tok: &str) -> bool {
+    matches!(tok, "-" | "–" | "—" | "―" | "⏤" | "&" | "+" | "/" | ":" | "|" | "·" | "…")
+}
+
+/// Forme d'un morceau de mot, en suites de majuscules (U), minuscules (L), chiffres (D).
+fn shape(piece: &str) -> Vec<(char, usize)> {
+    let mut runs: Vec<(char, usize)> = Vec::new();
+    for c in piece.chars() {
+        let k = if c.is_ascii_digit() {
+            'D'
+        } else if c.is_uppercase() {
+            'U'
+        } else if c.is_lowercase() {
+            'L'
+        } else {
+            '?'
+        };
+        match runs.last_mut() {
+            Some((last, n)) if *last == k => *n += 1,
+            _ => runs.push((k, 1)),
+        }
+    }
+    runs
+}
+
+/// Morceau de mot à la forme plausible : `Rapport`, `EDF`, `TD3`, `1er`, `PowerPoint`,
+/// `iPhone`, `ChatGPT`, `TDs` ; pas `2MXvDEF`, `ocssA`, `pADC`.
+fn plausible_piece(piece: &str) -> bool {
+    let runs = shape(piece);
+    let kinds: String = runs.iter().map(|(k, _)| *k).collect();
+    if kinds.contains('?') {
+        return false;
+    }
+    let ok = match kinds.as_str() {
+        "" | "L" | "U" | "UL" | "D" | "DL" | "DU" | "UD" | "LD" | "ULD" => true,
+        // CamelCase : PowerPoint, LinkedIn, McKinsey
+        "ULUL" => runs[1].1 >= 2 && runs[3].1 >= 2,
+        // iPhone, eBay
+        "LUL" => runs[0].1 == 1 && runs[2].1 >= 2,
+        // iOS, macOS
+        "LU" => runs[1].1 == 2 && runs[0].1 <= 3,
+        // ChatGPT
+        "ULU" => runs[0].1 == 1 && runs[1].1 >= 2 && runs[2].1 >= 2,
+        _ => false,
+    };
+    // Minuscules sans voyelle (`crc`, `spplns`) : débris, pas un mot.
+    let vowelless = kinds == "L" && piece.chars().count() >= 3 && !fold(piece).chars().any(|c| "aeiouy".contains(c));
+    ok && !vowelless && !(kinds == "L" && is_gibberish_word(piece))
+}
+
+/// Mot d'un titre qui a l'air d'un vrai mot (ou d'un nombre, d'un sigle, d'un code de
+/// cours), pas d'un débris de reconnaissance de texte (`2MXvDEF,ocssA'`, `n•`).
+fn is_clean_title_word(raw: &str) -> bool {
+    if is_title_separator(raw) {
+        return true;
+    }
+    let w = raw
+        .trim_start_matches(['"', '«', '“', '‘', '\'', '(', '[', '¿', '¡'])
+        .trim_end_matches(['"', '»', '”', '’', '\'', '.', ',', ';', ':', '!', '?', ')', ']', '…', '*', '∗', '%']);
+    if w.is_empty() {
+        return is_title_separator(raw);
+    }
+    const JOINERS: &str = "'’”“-./°&+_()";
+    if !w.chars().all(|c| c.is_alphanumeric() || JOINERS.contains(c)) {
+        return false;
+    }
+    w.split(|c: char| JOINERS.contains(c)).all(plausible_piece)
+}
+
+/// Lettres d'un mot (accents compris).
+fn letter_count(w: &str) -> usize {
+    w.chars().filter(|c| c.is_alphabetic()).count()
+}
+
+/// Mot en minuscules sans accents ni ponctuation autour.
+fn bare(w: &str) -> String {
+    fold(w.trim_matches(|c: char| !c.is_alphanumeric()))
+}
+
+/// La ligne ressemble-t-elle à du texte lisible ? Écarte les débris de reconnaissance
+/// de texte (`Circulaire n• 2MXvDEF,ocssA'`, `Ni NON`, `T aouf iki said`) et les lignes
+/// techniques (LaTeX, CSV, caractères privés de police).
+pub fn is_plausible_title(line: &str) -> bool {
+    if line.chars().any(|c| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{FFFD}' | '\\' | '{' | '}' | '=' | '@' | '~' | '^' | '•' | '■' | '□' | '▪' | '●')) {
+        return false;
+    }
+    // Valeurs séparées par des virgules (`ID,Project Name,Status`) : un tableau, pas un titre.
+    if line.matches(',').count() >= 2 && line.split(',').skip(1).filter(|p| !p.starts_with(' ')).count() >= 2 {
+        return false;
+    }
+    let toks: Vec<&str> = line.split_whitespace().collect();
+    if toks.is_empty() {
+        return false;
+    }
+    let weird = toks.iter().filter(|t| !is_clean_title_word(t)).count();
+    if weird > 0 && (toks.len() <= 8 || weird * 6 > toks.len()) {
+        return false;
+    }
+    // Lettre isolée suivie d'un mot en minuscules : capitale décrochée (`C orrigé`, `U niversité`).
+    for pair in toks.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let single_cap = a.chars().count() == 1 && a.chars().all(|c| c.is_uppercase()) && !matches!(a, "A" | "À" | "Y");
+        if single_cap && b.chars().next().map(|c| c.is_lowercase()).unwrap_or(false) {
+            return false;
+        }
+    }
+    // Lettre minuscule isolée au milieu (`Corrig e pour`) : mot coupé.
+    if toks.iter().skip(1).any(|t| t.chars().count() == 1 && t.chars().all(|c| c.is_lowercase()) && !matches!(*t, "a" | "à" | "y" | "o" | "ô")) {
+        return false;
+    }
+    let wordy: Vec<&str> = toks.iter().copied().filter(|t| letter_count(t) > 0).collect();
+    if wordy.is_empty() {
+        return false;
+    }
+    let long = wordy.iter().filter(|t| letter_count(t) >= 4 && !crate::text::is_stopword(&bare(t))).count();
+    // Que des sigles (`CCP MP`, `E3A MP`) : court mais lisible.
+    let acronyms = wordy.len() >= 2 && wordy.len() <= 4 && wordy.iter().all(|t| {
+        let b = t.trim_matches(|c: char| !c.is_alphanumeric());
+        b.chars().count() <= 5 && b.chars().all(|c| c.is_uppercase() || c.is_ascii_digit()) && b.chars().any(|c| c.is_uppercase())
+    });
+    if long == 0 && !acronyms {
+        return false;
+    }
+    true
+}
+
+/// « Lycée Victor-Hugo », « École polytechnique – écoles normales supérieures » : l'en-tête
+/// de l'établissement, pas le titre du document.
+fn is_institution_line(words: &[String]) -> bool {
+    words.first().map(|w| INSTITUTION_HEADS.contains(&w.as_str())).unwrap_or(false) && !words.iter().any(|w| DOC_TYPE_WORDS.contains(&w.as_str()))
+}
+
+/// « Pascal Olive », « Hubert Coste, Tristan Nerson », « DUPONT Arthur » : des personnes
+/// (auteurs, signataires), pas un titre.
+fn is_person_line(line: &str, words: &[String]) -> bool {
+    let toks: Vec<&str> = line
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\''))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if toks.is_empty() || toks.len() > 9 || words.iter().any(|w| DOC_TYPE_WORDS.contains(&w.as_str())) {
+        return false;
+    }
+    let particles = ["de", "du", "des", "le", "la", "van", "von", "et", "and", "&", "d'"];
+    let mut first_name = false;
+    for (i, t) in toks.iter().enumerate() {
+        let f = fold(t);
+        if particles.contains(&f.as_str()) {
+            continue;
+        }
+        if !t.chars().all(|c| c.is_alphabetic() || c == '-' || c == '\'') {
+            return false;
+        }
+        if t.split('-').any(|p| FIRST_NAMES.contains(&fold(p).as_str())) {
+            first_name = true;
+        }
+        // Nom propre : majuscule initiale ; un nom de famille en minuscules n'est toléré
+        // qu'à côté d'un prénom, dans une ligne de deux mots (« Mustapha laamoum »).
+        let capital = t.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+        if !capital && !(toks.len() == 2 && i == 1) {
+            return false;
+        }
+    }
+    first_name
+}
+
+/// « 16 avenue d'Aligre », « Boulevard des Maréchaux, Palaiseau ».
+fn is_address_line(words: &[String]) -> bool {
+    match words {
+        [n, street, ..] if n.chars().all(|c| c.is_ascii_digit()) && n.len() <= 4 && STREET_WORDS.contains(&street.as_str()) => true,
+        [street, link, ..] if STREET_WORDS.contains(&street.as_str()) && matches!(link.as_str(), "de" | "du" | "des" | "d" | "of") => true,
+        _ => false,
+    }
+}
+
+/// Intertitre : numérotation (`I.`, `1)`, `4.4.1.`, `A.`) ou mot de section en tête.
+fn is_section_heading(line: &str, words: &[String]) -> bool {
+    let first = line.split_whitespace().next().unwrap_or("");
+    let roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+    let core = first.trim_end_matches(['.', ')', ':', '-', '–']);
+    let punctuated = core.len() < first.len();
+    if punctuated && (roman.contains(&core) || (core.chars().count() == 1 && core.chars().all(|c| c.is_ascii_uppercase()))) {
+        return true;
+    }
+    // « 1) », « 4.4.1. », « 9. » ; ou « 1 Sous-groupes » (numéro court suivi d'une majuscule).
+    let numbered = !core.is_empty() && core.chars().all(|c| c.is_ascii_digit() || c == '.') && core.chars().filter(|c| c.is_ascii_digit()).count() <= 2;
+    if numbered && (punctuated || line.split_whitespace().nth(1).and_then(|w| w.chars().next()).map(|c| c.is_uppercase()).unwrap_or(false)) {
+        return true;
+    }
+    if (roman.contains(&first) || first == "Partie" || first == "PARTIE") && words.len() <= 2 {
+        return true;
+    }
+    match words {
+        [w, ..] if SECTION_WORDS.contains(&w.as_str()) => true,
+        [_, w2, ..] if matches!(words[0].as_str(), "premiere" | "deuxieme" | "seconde" | "troisieme" | "first" | "second" | "third") && matches!(w2.as_str(), "partie" | "part") => true,
+        _ => false,
+    }
+}
+
+/// « 4 heures », « Durée : 4 heures » : la durée d'une épreuve.
+fn is_duration_line(words: &[String]) -> bool {
+    !words.is_empty()
+        && words.iter().all(|w| {
+            w.chars().all(|c| c.is_ascii_digit())
+                || matches!(w.as_str(), "duree" | "h" | "heure" | "heures" | "hour" | "hours" | "min" | "minutes" | "mn")
+                || (w.ends_with('h') && w[..w.len() - 1].chars().all(|c| c.is_ascii_digit()))
+        })
+}
+
+/// Ligne coupée en plein milieu (« Épreuves anticipées du », « Concerts du »).
+fn ends_dangling(line: &str) -> bool {
+    let last = line.split_whitespace().last().unwrap_or("");
+    let lw = last.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’');
+    // « Mathématiques A » : une lettre majuscule est une étiquette, pas un « à ».
+    lw.chars().next().map(|c| c.is_lowercase()).unwrap_or(false)
+        && matches!(
+            fold(lw).as_str(),
+            "du" | "de" | "des" | "la" | "le" | "les" | "et" | "ou" | "a" | "au" | "aux" | "en" | "par" | "pour" | "sur"
+                | "avec" | "sans" | "un" | "une" | "l'" | "d'" | "of" | "the" | "and" | "or" | "to" | "for" | "in" | "on"
+                | "with" | "by" | "at" | "an"
+        )
+}
+
+const WEEKDAYS: &[&str] = &["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 
 const MONTHS: &[&str] = &[
     "janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre",
@@ -508,27 +923,100 @@ const MONTHS: &[&str] = &[
     "november", "december",
 ];
 
-/// Ligne de date (« Palaiseau, le 01 octobre 2025 », « 12 mars 2024 ») : pas un titre.
-/// « Rapport d'activité octobre 2025 », qui a d'autres mots, en reste un.
+/// Ligne de date (« Palaiseau, le 01 octobre 2025 », « 12 mars 2024 », « À Palaiseau,
+/// le XX mois 2023 ») : pas un titre. « Rapport d'activité octobre 2025 », qui a d'autres
+/// mots, en reste un.
 fn is_date_line(line: &str) -> bool {
     let words: Vec<String> = line.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(fold).collect();
+    let low = fold(line);
+    if (low.starts_with("a ") || low.starts_with("fait a ") || low.starts_with("fait le")) && low.contains(", le ") {
+        return true;
+    }
     let has_year = words.iter().any(|w| crate::text::is_year(w));
     let has_month = words.iter().any(|w| MONTHS.contains(&w.as_str()));
+    // « Pour lundi 12 décembre 2022 » : une échéance.
+    if has_month && words.iter().any(|w| WEEKDAYS.contains(&w.as_str())) {
+        return true;
+    }
     let slashed = line.split_whitespace().any(|w| w.matches('/').count() == 2 && w.chars().filter(|c| c.is_ascii_digit()).count() >= 6);
     if !(has_year && has_month) && !slashed {
         return false;
     }
     let other = words
         .iter()
-        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()) && !MONTHS.contains(&w.as_str()) && !matches!(w.as_str(), "le" | "er" | "the" | "of" | "du" | "fait" | "a"))
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()) && !MONTHS.contains(&w.as_str()) && !WEEKDAYS.contains(&w.as_str()) && !matches!(w.as_str(), "le" | "er" | "the" | "of" | "du" | "fait" | "a" | "pour" | "for" | "avant"))
         .count();
     other <= 1
 }
 
+/// Note d'une ligne candidate au titre (`None` : à écarter d'office).
+fn title_line_score(line: &str, position: usize, repeats: usize) -> Option<f32> {
+    let n = line.chars().count();
+    let word_count = line.split_whitespace().count();
+    if !(6..=90).contains(&n) || !(2..=14).contains(&word_count) {
+        return None;
+    }
+    let letters = line.chars().filter(|c| c.is_alphabetic()).count();
+    if (letters as f32) < 0.6 * n as f32 {
+        return None;
+    }
+    let low = fold(line);
+    let low = low.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if NOT_A_TITLE.iter().any(|p| low.starts_with(&fold(p))) || is_date_line(line) || !is_plausible_title(line) || ends_dangling(line) {
+        return None;
+    }
+    let words: Vec<String> = line.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(fold).collect();
+    if is_institution_line(&words) || is_person_line(line, &words) || is_address_line(&words) || is_duration_line(&words) {
+        return None;
+    }
+    // Ligne de tableau (« 2 2173.85 - NOM (Prénom) ») : deux nombres en tête.
+    if words.len() >= 2 && words[0].chars().all(|c| c.is_ascii_digit()) && line.split_whitespace().nth(1).map(|w| w.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')).unwrap_or(false) {
+        return None;
+    }
+    let mut score = 3.0 - position as f32 * 0.15 + repeats.saturating_sub(1).min(3) as f32 * 0.8;
+    if line.ends_with('.') || line.ends_with(',') || line.ends_with(':') || line.ends_with(';') {
+        score -= 2.0;
+    }
+    // Une ligne qui commence par une minuscule continue une phrase : ce n'est pas un titre.
+    if line.chars().next().map(|c| c.is_lowercase()).unwrap_or(false) {
+        score -= 2.5;
+    }
+    // Une phrase faite surtout de mots vides (« de la », « que le »…) non plus.
+    let empty = words.iter().filter(|t| crate::text::is_stopword(t)).count();
+    if word_count >= 5 && empty * 2 > word_count {
+        score -= 1.0;
+    }
+    if is_section_heading(line, &words) {
+        score -= 2.5;
+    }
+    // La nature du document (« Corrigé », « Compte-rendu ») aide, surtout avec un sujet ;
+    // « Concours d'admission 2016 » seul est un en-tête.
+    if words.iter().any(|w| DOC_TYPE_WORDS.contains(&w.as_str())) {
+        score += if says_a_subject(line) { 1.0 } else { 0.3 };
+    }
+    // Une phrase (« Le théâtre n'est en aucun cas responsable… », « Il vous permet… »)
+    // plutôt qu'un titre.
+    if words.iter().any(|w| {
+        matches!(w.as_str(), "est" | "sont" | "is" | "are" | "was" | "were" | "sera" | "doit" | "must" | "should" | "permet" | "vous" | "nous" | "you" | "we" | "je" | "il" | "elle")
+    }) {
+        score -= 1.5;
+    }
+    // « Corrigé rédigé par Denis X », « Proposé par A. Y » : une signature.
+    if words.windows(2).any(|p| matches!(p[0].as_str(), "par" | "by") && (FIRST_NAMES.contains(&p[1].as_str()) || p[1].len() == 1)) {
+        score -= 2.5;
+    }
+    if word_count > 9 {
+        score -= (word_count - 9) as f32 * 0.2;
+    }
+    Some(score)
+}
+
 /// Titre probable d'un document d'après son texte : une ligne courte du début, de
-/// préférence répétée en en-tête de page (`ACV Biométhane — Fiche ISDND`).
+/// préférence répétée en en-tête de page (`ACV Biométhane — Fiche ISDND`), ni en-tête
+/// d'établissement, ni signature, ni intertitre, ni débris de reconnaissance de texte.
 pub fn title_from_text(text: &str) -> Option<String> {
     use std::collections::HashMap;
+    let text = crate::text::compose(text);
     // Titres Markdown : « # Berkeley Humanoid Lite » → « Berkeley Humanoid Lite ».
     let lines: Vec<&str> = text.lines().map(|l| l.trim().trim_start_matches('#').trim()).filter(|l| !l.is_empty()).take(600).collect();
     let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -537,38 +1025,57 @@ pub fn title_from_text(text: &str) -> Option<String> {
     }
     let mut best: Option<(f32, &str)> = None;
     for (i, l) in lines.iter().take(25).enumerate() {
-        let n = l.chars().count();
-        let words = l.split_whitespace().count();
-        if !(6..=90).contains(&n) || !(2..=14).contains(&words) {
-            continue;
-        }
-        let letters = l.chars().filter(|c| c.is_alphabetic()).count();
-        if (letters as f32) < 0.6 * n as f32 {
-            continue;
-        }
-        let low = fold(l);
-        if NOT_A_TITLE.iter().any(|p| low.starts_with(&fold(p))) || is_date_line(l) {
-            continue;
-        }
-        let mut score = 3.0 - i as f32 * 0.15 + (counts[l].saturating_sub(1)).min(5) as f32 * 1.5;
-        if l.ends_with('.') || l.ends_with(',') || l.ends_with(':') || l.ends_with(';') {
-            score -= 2.0;
-        }
-        // Une ligne qui commence par une minuscule continue une phrase : ce n'est pas un titre.
-        if l.chars().next().map(|c| c.is_lowercase()).unwrap_or(false) {
-            score -= 2.5;
-        }
-        // Une phrase faite surtout de mots vides (« de la », « que le »…) non plus.
-        let toks: Vec<String> = l.split_whitespace().map(fold).collect();
-        let empty = toks.iter().filter(|t| crate::text::is_stopword(t.trim_matches(|c: char| !c.is_alphanumeric()))).count();
-        if words >= 5 && empty * 2 > words {
-            score -= 1.0;
-        }
+        let Some(score) = title_line_score(l, i, counts[l]) else { continue };
         if best.map(|b| score > b.0).unwrap_or(true) {
             best = Some((score, l));
         }
     }
     best.filter(|b| b.0 > 0.5).map(|(_, l)| unshout(&sanitize_component(l)))
+}
+
+/// Un titre (déclaré dans les propriétés, ou déduit) est-il présentable comme nom ?
+fn is_presentable_title(t: &str) -> bool {
+    let low = fold(t);
+    let low = low.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let words: Vec<String> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(fold).collect();
+    // Ancien nom de fichier laissé dans les propriétés (« cv_final.docx »).
+    let file_like = [".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".tex", ".dvi", ".odt", ".rtf", ".indd", ".jpg", ".png"]
+        .iter()
+        .any(|e| low.ends_with(e));
+    !file_like
+        && is_plausible_title(t)
+        && !NOT_A_TITLE.iter().any(|p| low.starts_with(&fold(p)))
+        && !is_institution_line(&words)
+        && !is_person_line(t, &words)
+        && !is_date_line(t)
+        && !is_duration_line(&words)
+        && !is_address_line(&words)
+        && !ends_dangling(t)
+        && !matches!(low.as_str(), "title" | "titre" | "untitled" | "sans titre" | "document" | "powerpoint presentation" | "presentation powerpoint")
+        && !low.starts_with("document1")
+        && !low.starts_with("layout")
+        && !low.starts_with("mise en page")
+}
+
+/// Texte lu par reconnaissance (photo, capture, scan) qui ressemble à un document : assez
+/// de vrais mots, et une majorité de mots lisibles. Une photo de vacances avec un panneau
+/// au fond donne trois débris (« Ni NON ») : on n'en tire ni titre ni mots-clés.
+pub fn looks_like_document(text: &str, min_words: usize) -> bool {
+    let text = crate::text::compose(text);
+    let (mut real, mut total) = (0usize, 0usize);
+    for raw in text.split_whitespace().take(3000) {
+        if letter_count(raw) == 0 {
+            continue; // nombres, ponctuation : neutres
+        }
+        total += 1;
+        let w = raw.trim_matches(|c: char| !c.is_alphanumeric());
+        let letters = letter_count(w);
+        let vowel = fold(w).chars().any(|c| "aeiouy".contains(c));
+        if letters >= 2 && is_clean_title_word(raw) && (letters < 3 || vowel) {
+            real += 1;
+        }
+    }
+    real >= min_words && real as f32 >= 0.65 * total as f32
 }
 
 /// Libellé français d'une catégorie, pour les noms de repli.
@@ -614,6 +1121,58 @@ pub struct NameContext {
     pub keywords: Vec<String>,
 }
 
+/// Nom fait seulement de sigles et de numéros (`TD MSA 01 GYR`, `ODG`, `2122DS5`) :
+/// exact mais muet pour qui ne connaît pas le code.
+fn is_cryptic_stem(stem: &str) -> bool {
+    let words = crate::text::split_words(stem);
+    // Une date (« PR Nov 15 2024 », « DS04 (2019-2020) ») suffit à situer le fichier.
+    let dated = words.iter().any(|w| crate::text::is_year(w) || MONTHS.iter().any(|m| fold(w) == *m || (w.len() >= 3 && m.starts_with(&fold(w)))));
+    !words.is_empty()
+        && !dated
+        && !words.iter().any(|w| {
+            let f = fold(w);
+            letter_count(w) >= 4 && w.chars().all(|c| c.is_alphabetic()) && f.chars().any(|c| "aeiouy".contains(c)) && !is_gibberish_word(w)
+        })
+}
+
+/// Racine d'un mot qui dit le genre du document ou d'une section (`corrig`, `exercic`,
+/// `devoir`, `concour`) plutôt que son sujet : il rapproche de trop de dossiers.
+pub fn is_doc_type_stem(st: &str) -> bool {
+    DOC_TYPE_WORDS.iter().chain(SECTION_WORDS.iter()).any(|w| crate::text::stem(w) == st)
+        || matches!(st, "surveill" | "maison" | "specifiqu" | "session" | "filier" | "exo" | "un" | "quelqu")
+}
+
+/// Titre nettoyé, s'il peut servir de nom (ni outil, ni débris, ni en-tête).
+fn usable_title(t: &str, kind: FileKind) -> Option<String> {
+    let t = clean_stem(t, kind);
+    // Titres d'outils sans intérêt : « Microsoft Word - x.docx », « Untitled », « Diapositive 1 »…
+    let low = fold(&t);
+    let junk = low.starts_with("microsoft word") || low.starts_with("microsoft powerpoint") || low.starts_with("diapositive") || low.starts_with("slide ");
+    (!junk && !is_meaningless_stem(&t) && t.chars().count() >= 4 && is_presentable_title(&t)).then_some(t)
+}
+
+/// Le titre du document retenu pour le nommer (déclaré s'il est sérieux, sinon déduit du
+/// texte) : le moteur s'en sert aussi pour comparer le fichier aux dossiers.
+pub fn best_title(file_name: &str, ctx: &NameContext) -> Option<String> {
+    let kind = FileKind::from_ext(&split_name(file_name).1);
+    ctx.document_title
+        .as_deref()
+        .filter(|t| is_presentable_title(t))
+        .and_then(|t| usable_title(t, kind))
+        .or_else(|| ctx.content_title.as_deref().and_then(|t| usable_title(t, kind)))
+}
+
+/// Le titre parle-t-il d'un sujet (« Faisceaux de Bessel ») et pas seulement du genre de
+/// document (« Devoir surveillé », « Concours d'admission 2009 », « Un corrigé ») ?
+fn says_a_subject(title: &str) -> bool {
+    title.split(|c: char| !c.is_alphanumeric()).filter(|w| letter_count(w) >= 4).any(|w| {
+        let f = fold(w);
+        !DOC_TYPE_WORDS.contains(&f.as_str())
+            && !matches!(f.as_str(), "surveille" | "maison" | "specifique" | "session" | "filiere" | "premiere" | "deuxieme" | "seconde")
+            && !crate::text::is_stopword(&f) && !MONTHS.contains(&f.as_str()) && !GENERIC_WORDS.contains(&f.as_str())
+    })
+}
+
 /// Propositions de noms (racines, sans extension), la première étant la recommandée.
 /// Toujours au moins une, au plus trois, sans doublon.
 pub fn propose_names(file_name: &str, ctx: &NameContext) -> Vec<String> {
@@ -629,16 +1188,12 @@ pub fn propose_names(file_name: &str, ctx: &NameContext) -> Vec<String> {
         }
     };
 
-    let usable = |t: &str| {
-        let t = clean_stem(t, kind);
-        // Titres d'outils sans intérêt : « Microsoft Word - x.docx », « Untitled », « Diapositive 1 »…
-        let low = fold(&t);
-        let junk = low.starts_with("microsoft word") || low.starts_with("microsoft powerpoint") || low.starts_with("diapositive") || low.starts_with("slide ");
-        (!junk && !is_meaningless_stem(&t) && t.chars().count() >= 4).then_some(t)
-    };
-    let title = ctx.document_title.as_deref().and_then(usable);
+    let usable = |t: &str| usable_title(t, kind);
+    let title = ctx.document_title.as_deref().filter(|t| is_presentable_title(t)).and_then(usable);
     let content_title = ctx.content_title.as_deref().and_then(usable);
-    let from_keywords = (ctx.keywords.len() >= 2)
+    // Mots-clés en guise de nom : seulement s'ils sont nets (pas « Tel existe puis »).
+    let strong: Vec<&String> = ctx.keywords.iter().take(3).filter(|k| letter_count(k) >= 5).collect();
+    let from_keywords = (ctx.keywords.len() >= 2 && strong.len() >= 2)
         .then(|| capitalize_first(&ctx.keywords.iter().take(3).cloned().collect::<Vec<_>>().join(" ")))
         .and_then(|t| usable(&t));
 
@@ -656,6 +1211,11 @@ pub fn propose_names(file_name: &str, ctx: &NameContext) -> Vec<String> {
         }
         push(cleaned.clone());
     } else {
+        // Un code (`TD MSA 01 GYR`) gagne à être suivi de son titre : « TD MSA 01 GYR - Gyropode Segway ».
+        let best = title.clone().or_else(|| content_title.clone());
+        if let Some(t) = best.filter(|t| is_cryptic_stem(&cleaned) && cleaned.chars().count() <= 20 && t.chars().count() <= 45 && says_a_subject(t)) {
+            push(format!("{cleaned} - {t}"));
+        }
         push(cleaned.clone());
         for t in [title, content_title].into_iter().flatten() {
             push(t);
@@ -664,6 +1224,22 @@ pub fn propose_names(file_name: &str, ctx: &NameContext) -> Vec<String> {
     let original = sanitize_component(&stem);
     push(original);
     out
+}
+
+/// Le titre déclaré dans les propriétés d'un document est souvent celui du modèle
+/// réutilisé : on le garde si au moins la moitié de ses mots se retrouvent dans le texte.
+pub fn title_fits_text(title: &str, text: &str) -> bool {
+    let head: String = text.chars().take(40_000).collect();
+    if head.split_whitespace().count() < 40 {
+        return true; // trop peu de texte pour en juger
+    }
+    let present: std::collections::HashSet<String> = crate::text::stems(&head).into_iter().collect();
+    let words: Vec<String> = crate::text::stems(title).into_iter().filter(|s| s.chars().any(|c| c.is_alphabetic())).collect();
+    if words.is_empty() {
+        return false;
+    }
+    let shared = words.iter().filter(|s| present.contains(*s)).count();
+    shared * 2 >= words.len()
 }
 
 #[cfg(test)]
@@ -836,5 +1412,90 @@ mod tests {
 
         let titled = NameContext { document_title: Some("Contrat de location - Appartement".into()), ..Default::default() };
         assert_eq!(propose_names("scan_0042.pdf", &titled)[0], "Contrat de location - Appartement");
+    }
+
+    #[test]
+    fn titles_reject_ocr_debris() {
+        assert!(!is_plausible_title("Circulaire n• 2MXvDEF,ocssA'"));
+        assert!(!is_plausible_title("Ni NON"));
+        assert!(!is_plausible_title("T aouf iki said"));
+        assert!(!is_plausible_title("C orrigé de sujet"));
+        assert!(!is_plausible_title("Corrig e pour serveur UPS"));
+        assert!(!is_plausible_title("I EF pADC TDI j+ rGHJDR KNC 8"));
+        assert!(!is_plausible_title("DEUXIÈME COMPOSITION DE MATHfiMATIQUES"));
+        assert!(!is_plausible_title("usepackage{graphicx} % Required"));
+        assert!(!is_plausible_title("ID,Project Name,Status,Owner"));
+        assert!(is_plausible_title("Sous-groupes finis de GLn(Z)"));
+        assert!(is_plausible_title("ACV Biométhane — Fiche ISDND"));
+        assert!(is_plausible_title("CCP MP"));
+        assert!(is_plausible_title("Aide-mémoire Python 3"));
+        assert!(is_plausible_title("Bilan PowerPoint et ChatGPT"));
+        // Photo d'un panneau : pas un document.
+        assert!(!looks_like_document("Ni NON\nAkL K R\n", 12));
+        assert!(looks_like_document(&"Le contrat de location est conclu pour une durée de trois ans à compter du premier octobre. ".repeat(2), 12));
+    }
+
+    #[test]
+    fn titles_skip_headers_people_and_sections() {
+        // En-tête d'établissement répété sur chaque page : on prend le vrai titre.
+        let exam = "École polytechnique – écoles normales supérieures\nConcours d'admission 2016\nComposition de mathématiques A\n\
+                    École polytechnique – écoles normales supérieures\nÉcole polytechnique – écoles normales supérieures\n";
+        assert_eq!(title_from_text(exam).as_deref(), Some("Composition de mathématiques A"));
+        assert_eq!(title_from_text("Lycée Victor-Hugo\nExercices d'optique\nI. Lentilles minces\n").as_deref(), Some("Exercices d'optique"));
+        // Auteurs, signatures, adresses, durée, intertitres : jamais.
+        assert_eq!(title_from_text("Paul Martin, Léa Dupont\nRésumé du livre\n").as_deref(), Some("Résumé du livre"));
+        assert_eq!(title_from_text("16 avenue des Lilas\nBail d'habitation meublé\n").as_deref(), Some("Bail d'habitation meublé"));
+        assert_eq!(title_from_text("4 heures\nMathématiques I\n").as_deref(), Some("Mathématiques I"));
+        assert_eq!(title_from_text("Durée de l'épreuve 3 heures\nConvergence de la série\n").as_deref(), Some("Convergence de la série"));
+        assert_eq!(title_from_text("Partie I\n1) Portée d'un tir\nRévision de mécanique\n").as_deref(), Some("Révision de mécanique"));
+        assert_eq!(title_from_text("Powered by TCPDF (www.tcpdf.org)\nPlease wait\n"), None);
+        // Ligne coupée en fin de page.
+        assert_eq!(title_from_text("Épreuves anticipées du\n"), None);
+        // Accents décomposés (PDF faits sur Mac) recomposés.
+        assert_eq!(title_from_text("Ine\u{301}galite\u{301}s de Bernstein\n").as_deref(), Some("Inégalités de Bernstein"));
+    }
+
+    #[test]
+    fn names_from_codes_and_shared_files() {
+        let ctx = |t: &str| NameContext { content_title: Some(t.into()), ..Default::default() };
+        // Un code muet gagne son titre ; un code déjà daté ou un titre sans sujet, non.
+        assert_eq!(propose_names("TD_MSA_01_GYR.pdf", &ctx("Gyropode Segway"))[0], "TD MSA 01 GYR - Gyropode Segway");
+        assert_eq!(propose_names("DM10.pdf", &ctx("Faisceaux de Bessel"))[0], "DM10 - Faisceaux de Bessel");
+        assert_eq!(propose_names("DS04 (2019-2020).pdf", &ctx("Devoir surveillé"))[0], "DS04 (2019-2020)");
+        assert_eq!(propose_names("DS1.pdf", &ctx("Devoir surveillé"))[0], "DS1");
+        assert_eq!(propose_names("PR Nov. 15 2024.pdf", &ctx("Our own worst enemies"))[0], "PR Nov 15 2024");
+        // Identifiants de sites de partage, mentions de téléchargement, entités HTML.
+        assert_eq!(clean("184869437-Electromagnetisme-2e-annee-MP.pdf"), "Electromagnetisme 2e annee MP");
+        assert_eq!(clean("Physique-en-PCPC-Le-Cours-Complet-2022-PDF-Fr_compressed.pdf"), "Physique en PCPC Le Cours Complet 2022");
+        assert_eq!(clean("Analyse pour l'agregation (Z-Library).pdf"), "Analyse pour l'agregation");
+        assert_eq!(clean("milan-kundera-l39insoutenable-leacutegegravereteacute-de-l39ecirctre.pdf"), "Milan kundera l'insoutenable légèreté de l'être");
+        assert_eq!(clean("19930315rioulthese.pdf"), "1993-03-15 rioulthese");
+        assert_eq!(clean("Banque_X-ÉNS_2011_MP_Mathématiques.pdf"), "Banque X-ÉNS 2011 MP Mathématiques");
+        assert_eq!(clean("ADS-Kelvin_révisé.pdf"), "ADS-Kelvin révisé");
+        // Jetons aléatoires de billetterie retirés ; sigles, codes, prénoms et villes gardés.
+        assert_eq!(clean("PARIS_GARE_DE_LYON-TOULON_15-07-24_DURAND_JEAN_K7QZPX_9fLmQwRt2XvB8nYcJ4sD.pdf"), "Paris gare de Lyon-Toulon 15-07-24 Durand Jean K7QZPX");
+        assert_eq!(clean("2023 MP-MPI-PC RAPPORT ORAL ANGLAIS.pdf"), "2023 MP-MPI-PC rapport oral anglais");
+        assert_eq!(clean("SCOTUS KEY RULINGS.docx"), "Scotus key rulings");
+        assert_eq!(clean("AI_READING LIST.pdf"), "AI reading list");
+        assert!(is_meaningless_stem("kQWERTYbzP7X"));
+        assert!(is_meaningless_stem("17d27b98-e153-402f-8f1b-a08f7992775a"));
+        assert_eq!(clean("kisspng-make-a-sundial-5b0694dad0ab13.4763728315271579788547.jpg"), "Kisspng make a sundial");
+        assert!(!is_plausible_title("Goole crc es ree spplans 2)"));
+        // Propriétés du document : un ancien nom de fichier ou un auteur ne font pas un titre.
+        let declared = |t: &str| NameContext { document_title: Some(t.into()), ..Default::default() };
+        assert_eq!(propose_names("scan_0042.pdf", &declared("Microsoft Word - cv_final.docx"))[0], "Scan 0042");
+        assert_eq!(propose_names("scan_0042.pdf", &declared("Pascal Martin"))[0], "Scan 0042");
+        assert_eq!(propose_names("scan_0042.pdf", &declared("Problème - Cœur et nilespace d'un endomorphisme"))[0], "Problème - Cœur et nilespace d'un endomorphisme");
+        // Mots-clés trop vagues : pas de nom inventé.
+        let vague = NameContext { keywords: vec!["tel".into(), "existe".into(), "puis".into()], ..Default::default() };
+        assert_eq!(propose_names("005499626.pdf", &vague)[0], "005499626");
+    }
+
+    #[test]
+    fn declared_titles_must_match_the_text() {
+        let text = "Life cycle assessment and circular economy. Session 3: recycling, reuse, LCA of materials, circular business models. ".repeat(4);
+        assert!(!title_fits_text("Materials for Energy [PHY563] Chemical Energy Materials 08 02 2017", &text));
+        assert!(title_fits_text("Circular economy - session 3", &text));
+        assert!(title_fits_text("Anything", "trop court"));
     }
 }

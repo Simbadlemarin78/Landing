@@ -140,6 +140,18 @@ pub struct PendingItem {
     /// Mots-clés du contenu (racine, poids) ; vide pour un document sensible.
     #[serde(skip)]
     pub keywords: Vec<(String, f32)>,
+    /// Ce qu'on sait du contenu, gardé en mémoire seulement : de quoi recalculer les
+    /// propositions après chaque rangement, sans relire le fichier.
+    #[serde(skip)]
+    pub signals: ItemSignals,
+}
+
+/// Contenu, titre et années d'un fichier en attente (jamais écrits sur le disque).
+#[derive(Debug, Clone, Default)]
+pub struct ItemSignals {
+    pub content: Vec<Keyword>,
+    pub title: Option<String>,
+    pub years: Vec<u32>,
 }
 
 /// Temps accordé à la lecture du contenu avant d'afficher la fenêtre. Au-delà, la
@@ -451,6 +463,7 @@ impl AppCore {
             content_status: content_status.to_string(),
             sources,
             keywords: Vec::new(),
+            signals: ItemSignals::default(),
         };
         self.fill(&mut item, extracted.as_ref());
         Some((item, pending))
@@ -459,7 +472,8 @@ impl AppCore {
     /// Noms, sensibilité et dossiers proposés, avec le contenu s'il est connu.
     fn fill(&self, item: &mut PendingItem, extracted: Option<&Extracted>) {
         let content: Vec<Keyword> = extracted.map(|x| keywords(&x.text, 30)).unwrap_or_default();
-        item.names = propose_names(&item.file_name, &name_context(item.host.clone(), extracted, &content));
+        let ctx = name_context(item.host.clone(), extracted, &content);
+        item.names = propose_names(&item.file_name, &ctx);
         item.sensitive = sensitive::assess(&item.file_name, extracted.map(|x| x.text.as_str())).map(|r| r.id().to_string());
         // Un document sensible n'est jamais résumé, même localement, dans l'historique.
         item.keywords = if item.sensitive.is_some() {
@@ -467,8 +481,21 @@ impl AppCore {
         } else {
             content.iter().take(15).map(|k| (k.stem.clone(), k.weight)).collect()
         };
+        item.signals = ItemSignals {
+            content,
+            title: landing_core::naming::best_title(&item.file_name, &ctx),
+            years: extracted.map(|x| landing_core::text::years_in_text(&x.text)).unwrap_or_default(),
+        };
+        self.place(item);
+    }
 
-        let signals = FileSignals::new(&item.file_name, item.host.as_deref()).with_sources(item.sources.clone()).with_content(content);
+    /// Dossiers proposés, d'après ce qu'on sait du fichier et ce que l'app a appris.
+    fn place(&self, item: &mut PendingItem) {
+        let signals = FileSignals::new(&item.file_name, item.host.as_deref())
+            .with_sources(item.sources.clone())
+            .with_content(item.signals.content.clone())
+            .with_title(item.signals.title.as_deref())
+            .with_text_years(item.signals.years.clone());
         let learned = self.learned.read().unwrap();
         let index = self.index.read().unwrap();
         let content_index = self.content_index.read().unwrap();
@@ -489,6 +516,52 @@ impl AppCore {
             name: nf.name,
         });
         item.confident = s.confident;
+    }
+
+    /// Après un rangement, l'app en sait plus (un dossier créé, une habitude) : les
+    /// propositions des fichiers encore en attente sont recalculées en arrière-plan.
+    /// Pendant un grand ménage, le centième fichier profite des 99 premiers rangements.
+    pub fn refresh_suggestions(self: &Arc<Self>) {
+        static GENERATION: AtomicU64 = AtomicU64::new(0);
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        let core = self.clone();
+        std::thread::Builder::new()
+            .name("landing-refresh".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let ids: Vec<String> = core.queue.lock().unwrap().iter().filter(|i| i.status == ItemStatus::Ready).map(|i| i.id.clone()).collect();
+                let mut changed = 0usize;
+                for (n, id) in ids.iter().enumerate() {
+                    // Un rangement plus récent a relancé le calcul : on lui laisse la place.
+                    if GENERATION.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    let Some(mut item) = core.item(id) else { continue };
+                    let before: Vec<String> = item.folders.iter().map(|f| f.path.clone()).collect();
+                    let new_before = item.new_folder.as_ref().map(|nf| nf.name.clone());
+                    core.place(&mut item);
+                    let after: Vec<String> = item.folders.iter().map(|f| f.path.clone()).collect();
+                    if after != before || item.new_folder.as_ref().map(|nf| nf.name.clone()) != new_before {
+                        core.update_item(id, |slot| {
+                            slot.folders = item.folders.clone();
+                            slot.new_folder = item.new_folder.clone();
+                            slot.confident = item.confident;
+                        });
+                        changed += 1;
+                    }
+                    // Les premiers fichiers de la file (ceux qu'on va voir) sont mis à jour tout de suite.
+                    if n == 4 && changed > 0 {
+                        core.queue_changed("update");
+                    }
+                }
+                if changed > 0 {
+                    core.queue_changed("update");
+                }
+                if !ids.is_empty() {
+                    crate::info!("propositions recalculées : {changed} sur {} fichiers en {} ms", ids.len(), t.elapsed().as_millis());
+                }
+            })
+            .ok();
     }
 
     /// Seconde passe, quand le contenu a fini d'être lu.
@@ -645,6 +718,7 @@ impl AppCore {
         crate::info!("rangé : {} → {}", item.file_name, final_path.display());
         self.queue_changed("update");
         let _ = self.app.emit("history-changed", ());
+        self.refresh_suggestions();
         entry_id
     }
 
@@ -827,12 +901,9 @@ pub fn root_label(r: &Root) -> String {
 
 /// Contexte de nommage : site, titre déclaré, titre déduit du texte, mots-clés.
 fn name_context(host: Option<String>, extracted: Option<&Extracted>, content: &[Keyword]) -> NameContext {
-    let stems: Vec<String> = content.iter().map(|k| k.stem.clone()).collect();
     NameContext {
         host,
-        document_title: extracted
-            .and_then(|x| x.title.clone())
-            .filter(|t| landing_core::naming::title_fits_content(t, &stems)),
+        document_title: extracted.and_then(|x| x.title.clone().filter(|t| landing_core::naming::title_fits_text(t, &x.text))),
         content_title: extracted.and_then(|x| landing_core::naming::title_from_text(&x.text)),
         keywords: content.iter().take(3).map(|k| k.word.clone()).collect(),
     }
@@ -879,10 +950,18 @@ impl AppCore {
             "mots-clés : {}",
             content.iter().take(15).map(|k| format!("{} {:.2}", k.word, k.weight)).collect::<Vec<_>>().join(", ")
         );
-        let names = propose_names(&file_name, &name_context(zone_info.best_host(), extracted.as_ref(), &content));
+        let ctx = name_context(zone_info.best_host(), extracted.as_ref(), &content);
+        let names = propose_names(&file_name, &ctx);
+        let title = landing_core::naming::best_title(&file_name, &ctx);
+        let years = extracted.as_ref().map(|x| landing_core::text::years_in_text(&x.text)).unwrap_or_default();
         let _ = writeln!(out, "noms : {names:?}");
+        let _ = writeln!(out, "titre retenu : {title:?} ; années du texte : {years:?}");
         let _ = writeln!(out, "sensible : {:?}", sensitive::assess(&file_name, extracted.as_ref().map(|x| x.text.as_str())));
-        let signals = FileSignals::new(&file_name, zone_info.best_host().as_deref()).with_sources(sources).with_content(content);
+        let signals = FileSignals::new(&file_name, zone_info.best_host().as_deref())
+            .with_sources(sources)
+            .with_content(content)
+            .with_title(title.as_deref())
+            .with_text_years(years);
         let learned = self.learned.read().unwrap();
         let index = self.index.read().unwrap();
         let content_index = self.content_index.read().unwrap();

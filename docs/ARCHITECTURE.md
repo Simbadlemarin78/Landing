@@ -42,9 +42,13 @@ Score d'un dossier = somme d'indices indépendants :
 | Ressemblance du nom avec le dossier, ses parents, ses fichiers (pondération IDF) | 3,0 |
 | Contenu ↔ dossier : les mots du texte apparaissent dans le nom du dossier ou de ses fichiers | 3,0 |
 | Choix passés : fichiers au contenu proche rangés ici | 2,5 |
-| Type de fichier (dossier « Photos » pour une image, dossier plein de PDF…) | 0,9 |
+| Grande famille : « devis », « billet », « ordonnance »… vers un dossier Administratif, Voyages, Santé (poids propre à chaque famille) | 1,6 |
+| Type de fichier (dossier « Photos » pour une image, racine Musique pour un MP3, dossier plein de PDF…) | 0,9 |
 | Extension apprise | 0,8 |
+| Dates : l'année du document tombe dans celle du dossier (« Prépa 2022-2025 ») ; départage seulement | 0,6 |
 | Usage fréquent ou récent | ≤ 0,9 |
+
+Le **titre du document** (déclaré ou déduit du texte) s'ajoute aux mots du nom sans jamais les diluer : pleinement quand le nom ne dit rien (`m09mm1cb.pdf`, `WhatsApp Image…`, `TD_MSA_01`), en appoint sinon ; ses mots de genre (« corrigé », « exercices », « concours ») sont écartés, ils rapprocheraient de trop de dossiers. Les années viennent du nom, puis du titre, puis du texte (les plus citées).
 
 Garde-fous, tous issus d'essais sur de vrais téléchargements :
 
@@ -52,7 +56,10 @@ Garde-fous, tous issus d'essais sur de vrais téléchargements :
 - **Mots d'appareil et années** (`WhatsApp`, `IMG`, `Capture`, `page`, `drive`, `2024`) pèsent peu dans la comparaison des noms : un scan WhatsApp suit son contenu, pas le dossier plein de photos WhatsApp.
 - **Messageries et outils en ligne** (Yahoo Mail, Gmail, Discord, WeTransfer, ilovepdf, Canva, ChatGPT…) : la source compte peu et ne donne ni nom ni dossier.
 - **Dossiers fabriqués** (espaces de travail datés `2026-10-10/…`, `Page_files` d'une page enregistrée, identifiants) : jamais proposés tant que l'utilisateur n'y a rien rangé lui-même. Les conteneurs (« Documents » dans OneDrive) sont atténués comme les racines.
-- **Copies d'un même dossier** (Bureau local et Bureau dans OneDrive) : une seule proposition, la plus active.
+- **Copies d'un même dossier** (Bureau local et Bureau dans OneDrive) : une seule proposition — celle déjà utilisée, sinon la plus active, sinon la copie locale. Une vieille copie d'un dossier déplacé (même nom, 60 % de fichiers en commun) compte comme copie.
+- **Racines et fourre-tout** : leur ressemblance de contenu compte moitié (« Documents » mêle tous les sujets), sauf la racine Musique, Images ou Vidéos pour un fichier de ce type.
+- **Dates** : seules, elles ne désignent rien ; un document plus récent que la période du dossier est pénalisé, un plus ancien (annales) non.
+- **Fichiers en attente** : après chaque rangement, leurs propositions sont recalculées en arrière-plan (un dossier créé, une habitude prise profitent au fichier suivant du grand ménage).
 
 La source pèse le plus : **un seul rangement** depuis une page suffit pour que le fichier suivant de cette page propose le même dossier en premier. La clé `page:` garde l'hôte, le chemin et les paramètres stables de la page d'origine (`moodle.hec.fr/course/view.php?id=42`), ce qui distingue deux cours d'un même site.
 
@@ -61,8 +68,11 @@ Tout est local et prend quelques millisecondes. L'index (`scan.rs`) lit les **no
 ## Lecture du contenu (`extract.rs`, `content.rs`, `deep.rs`)
 
 - **Le fichier qui arrive** : son texte est lu en parallèle de l'analyse (PDF via `pdf-extract`, Office et OpenDocument via un lecteur ZIP/DEFLATE maison, texte, HTML, RTF). Si la lecture tient en 350 ms, la fenêtre s'ouvre directement avec les propositions qui en tiennent compte ; sinon elle s'ouvre tout de suite et se met à jour à la fin de la lecture, sans changer un choix que l'utilisateur aurait déjà fait.
-- **Les dossiers** : en arrière-plan, 6 documents récents par dossier sont lus pour en tirer une « signature » de mots-clés (`content-cache.json`, relu seulement si un fichier change ; nouvelle passe toutes les 30 min). Première passe sur le PC de Jean : 65 dossiers décrits, 299 documents, environ 2 minutes.
+- **Les dossiers** : en arrière-plan, 8 documents récents par dossier sont lus pour en tirer une « signature » de mots-clés (`content-cache.json`, relu seulement si un fichier change ; nouvelle passe toutes les 30 min). Première passe sur le PC de Jean : 65 dossiers décrits, 299 documents, environ 2 minutes.
 - **Images et PDF scannés** (`ocr.rs`) : reconnaissance de texte intégrée à Windows (`Windows.Media.Ocr`, langues du profil), PDF rendus par `Windows.Data.Pdf` (3 premières pages). Seulement pour le fichier qui arrive : trop lent pour indexer des centaines de fichiers. Désactivable dans les réglages.
+- **Texte remis d'aplomb** (`text::compose`) : accents décomposés des PDF faits sur Mac (`e` + accent), ligatures (`ﬁ`), chiffres de police privés : sans cela « Mathématiques » se coupait en deux mots.
+- **Titres** (`naming::title_from_text`) : ligne courte du début, sauf en-tête d'établissement (« Lycée Victor-Hugo »), auteur ou signature (prénoms connus), adresse, durée d'épreuve, intertitre (« Partie I », « 1) »), ligne coupée, débris de reconnaissance de texte (`2MXvDEF,ocssA'`). Un titre déclaré dans les propriétés n'est gardé que si la moitié de ses mots est dans le texte. Un nom-code (`TD MSA 01 GYR`, `DM10`) devient « code - titre ».
+- **Reconnaissance de texte** : on n'en garde rien si le texte n'a pas l'air d'un document (12 mots lisibles pour une image, 8 pour un scan, deux tiers de mots plausibles) : une photo de panneau ne donne plus de nom absurde.
 - **Les documents sensibles** (IBAN, n° de sécu, carte bancaire, mots-clés) détectés dans le texte ne laissent aucun mot-clé dans l'historique.
 - Rien de tout cela ne quitte le PC.
 
@@ -89,5 +99,7 @@ npx tauri build              # installeur NSIS dans target/release/bundle
 Aperçu de l'interface sans Rust : servir `ui/` (par exemple `python -m http.server`) et ouvrir `popup.html?mock=single|batch|installer|dup|welcome|rule|rule1|auto` ou `history.html?mock=1#history|rules|settings`.
 
 ## Mesurer la qualité
+
+Hors de l'app, un banc d'essai rejoue l'historique réel contre le moteur (index des noms reconstitué, sans contenu des fichiers ni données personnelles dans le dépôt) : chaque rangement passé, avec ce que le moteur savait à ce moment-là ; puis chaque document déjà rangé, comme s'il venait d'arriver. Octobre 2026, PC de Jean : 69 % de premières propositions justes sur l'historique (contre 48 % en 0.2.1), 57 % sur les documents rejoués.
 
 L'onglet Historique affiche, sur 30 jours, la part des fichiers rangés sur la **première** proposition (critère de succès de la V1 : 70 %), avec la répartition 1re proposition / 2e-3e / nouveau dossier / ailleurs, et le nombre de fichiers rangés par des règles. Calcul : `History::stats` (champ `choice` de chaque entrée : 0, 1, 2, -1 Parcourir, -2 nouveau dossier, -3 corbeille, -4 règle).

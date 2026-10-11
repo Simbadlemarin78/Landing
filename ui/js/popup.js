@@ -68,8 +68,6 @@ async function hide() {
   proposalAnswer = "";
   autoNotes = [];
   trashNotes = [];
-  confirmAll = false;
-  lastBatch = 0;
   await invoke("popup_hide");
 }
 
@@ -370,28 +368,15 @@ function renderRow(item) {
 
 /** Fichiers repliés affichés sous la carte active ; au-delà, un simple compteur. */
 const MAX_ROWS = 4;
-/** Au-delà, « Tout ranger » demande une confirmation. */
-const CONFIRM_ALL_ABOVE = 5;
-/** « Tout ranger » : demande de confirmation affichée, puis progression. */
-let confirmAll = false;
-/** @type {{ done: number, total: number } | null} */
-let allProgress = null;
 
-/** @param {string} title */
+/**
+ * En-tête d'un lot : un simple compteur. Pas de « Tout ranger » : chaque fichier se
+ * range après un coup d'œil sur sa proposition (un rangement en aveugle déplaçait des
+ * dizaines de fichiers dans des dossiers mal choisis).
+ * @param {string} title
+ */
 function renderBatchBar(title) {
-  if (allProgress) {
-    return `<div class="batch-bar"><strong>${esc(t.filingAll(allProgress.done, allProgress.total))}</strong></div>`;
-  }
-  if (confirmAll) {
-    return `
-      <div class="batch-bar confirm-bar" role="alertdialog" aria-label="${esc(t.fileAll)}">
-        <span>${esc(t.confirmAll(items.length))}</span><span class="spacer"></span>
-        <button class="btn btn-primary btn-small" data-act="commit-all-yes">${esc(t.confirmAllYes)}</button>
-        <button class="btn btn-quiet btn-small" data-act="commit-all-no">${esc(t.confirmAllNo)}</button>
-      </div>`;
-  }
-  return `<div class="batch-bar"><strong>${esc(title)}</strong><span class="spacer"></span>
-    <button class="link-btn" data-act="commit-all" title="${esc(t.fileAllHint)}">${esc(t.fileAll)}</button></div>`;
+  return `<div class="batch-bar"><strong>${esc(title)}</strong></div>`;
 }
 
 function render() {
@@ -532,26 +517,6 @@ async function commitActive(openAfter = false) {
   await refresh(ok ? "filed" : "update");
 }
 
-async function commitAll() {
-  confirmAll = false;
-  const todo = items.filter((i) => i.status !== "waiting");
-  allProgress = { done: 0, total: todo.length };
-  let filed = 0;
-  for (const item of todo) {
-    if (await commit(item, false)) filed++;
-    allProgress = { done: allProgress.done + 1, total: todo.length };
-    const bar = root.querySelector(".batch-bar strong");
-    if (bar) bar.textContent = t.filingAll(allProgress.done, allProgress.total);
-  }
-  allProgress = null;
-  lastFiled = null;
-  lastBatch = filed;
-  await refresh("filed");
-}
-
-/** Nombre de fichiers rangés par le dernier « Tout ranger » (confirmation finale). */
-let lastBatch = 0;
-
 /** Met le fichier actif à la corbeille ; « Annuler » le fait revenir. */
 async function trashActive() {
   const item = items.find((i) => i.id === activeId);
@@ -631,14 +596,13 @@ function closeDoneLater(ms) {
 function showDone(keep = false) {
   view = "done";
   const f = lastFiled;
-  const batchDone = !f && lastBatch > 0;
   root.innerHTML = `
     <div class="shell">
       <div class="done" role="status">
         <span class="check">${glyphs.check}</span>
         <div style="min-width:0">
-          <div class="what">${esc(batchDone ? t.filedMany(lastBatch) : t.filed)}</div>
-          <div class="where">${f ? esc(`${f.name} ${t.filedIn(f.where)}`) : ""}${batchDone ? `<button class="link-btn" data-act="see-history">${esc(t.seeHistory)}</button>` : ""}</div>
+          <div class="what">${esc(t.filed)}</div>
+          <div class="where">${f ? esc(`${f.name} ${t.filedIn(f.where)}`) : ""}</div>
         </div>
         ${f?.entryId ? `<button class="btn btn-quiet" data-act="undo" data-entry="${esc(f.entryId)}">${glyphs.undo} ${esc(t.undo)}</button>` : ""}
       </div>
@@ -815,13 +779,6 @@ root.addEventListener("click", async (ev) => {
       return commitActive(false);
     case "commit-open":
       return commitActive(true);
-    case "commit-all":
-      if (items.length > CONFIRM_ALL_ABOVE) {
-        confirmAll = true;
-        render();
-        return present(false);
-      }
-      return commitAll();
     case "later":
       if (item) await invoke("defer_items", { ids: items.map((i) => i.id) });
       return hide();
@@ -833,15 +790,6 @@ root.addEventListener("click", async (ev) => {
       return;
     case "trash":
       return trashActive();
-    case "commit-all-yes":
-      return commitAll();
-    case "commit-all-no":
-      confirmAll = false;
-      render();
-      return present(false);
-    case "see-history":
-      await invoke("open_history", { tab: "history" }).catch(() => {});
-      return hide();
     case "reveal-dup":
       if (item?.duplicateOf) await invoke("reveal_path", { path: item.duplicateOf }).catch(() => {});
       return;
@@ -992,9 +940,6 @@ async function main() {
       }
       return;
     }
-    // Pendant « Tout ranger », pas de relecture de toute la file à chaque fichier :
-    // une seule à la fin.
-    if (allProgress) return;
     if (visible) await refresh(reason === "content" ? "content" : "update");
   });
 

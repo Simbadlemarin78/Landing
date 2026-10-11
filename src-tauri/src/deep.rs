@@ -1,6 +1,6 @@
 //! Contenu des dossiers : de quoi parle chaque dossier de l'utilisateur.
 //!
-//! En arrière-plan, on lit quelques documents récents de chaque dossier (6 au plus),
+//! En arrière-plan, on lit quelques documents récents de chaque dossier (8 au plus),
 //! on en tire des mots-clés, et on en fait la « signature » du dossier. Le moteur
 //! compare ensuite le contenu d'un nouveau fichier à ces signatures : un article sur
 //! les drones va naturellement vers le dossier qui contient déjà des notes sur le sujet.
@@ -23,7 +23,10 @@ use landing_core::text::keywords;
 use crate::state::Core;
 
 /// Documents lus par dossier.
-const FILES_PER_FOLDER: usize = 6;
+const FILES_PER_FOLDER: usize = 8;
+/// Version de la lecture des mots-clés : une entrée d'une version antérieure est relue
+/// (2 : accents décomposés des PDF recomposés, ligatures dépliées, mots d'énoncé écartés).
+const TERMS_VERSION: u32 = 2;
 /// Mots-clés gardés par document.
 const TERMS_PER_FILE: usize = 25;
 /// Taille maximale d'un document indexé.
@@ -38,6 +41,9 @@ struct CacheEntry {
     mtime: u64,
     /// Mots-clés (racine, poids) ; vide si le document n'a pas de texte lisible.
     terms: Vec<(String, f32)>,
+    /// Version de la lecture (absente des caches écrits avant la version 2).
+    #[serde(default)]
+    v: u32,
 }
 
 fn cache_path(core: &Core) -> PathBuf {
@@ -161,7 +167,7 @@ fn run_pass(core: &Core) {
         for (path, size, mtime) in docs {
             let key = path.to_string_lossy().into_owned();
             let entry = match old_cache.get(&key) {
-                Some(c) if c.size == size && c.mtime == mtime => {
+                Some(c) if c.size == size && c.mtime == mtime && c.v == TERMS_VERSION => {
                     reused += 1;
                     c.clone()
                 }
@@ -171,7 +177,7 @@ fn run_pass(core: &Core) {
                         .unwrap_or_default();
                     read += 1;
                     std::thread::sleep(PAUSE);
-                    CacheEntry { size, mtime, terms }
+                    CacheEntry { size, mtime, terms, v: TERMS_VERSION }
                 }
             };
             if !entry.terms.is_empty() {

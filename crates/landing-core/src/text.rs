@@ -3,6 +3,93 @@
 //! Tout le moteur compare des « jetons » : `"Facture_EDF-Octobre2026.pdf"` donne
 //! `["facture", "edf", "octobre", "2026"]`, puis les racines `["factur", "edf", "octobr", "2026"]`.
 
+/// Remet d'aplomb le texte extrait des PDF : accents décomposés (`e` + U+0301, fréquent
+/// dans les PDF faits sur Mac) recomposés en `é`, ligatures typographiques (`ﬁ`, `ﬀ`)
+/// dépliées, chiffres « elzéviriens » des polices Adobe (zone privée U+F730–F739)
+/// rendus en chiffres ordinaires. Sans cela, « Mathe\u{301}matiques » se coupe en
+/// « mathe » + « matiques » et ne ressemble plus à rien.
+pub fn compose(s: &str) -> std::borrow::Cow<'_, str> {
+    let needs = s.chars().any(|c| matches!(c, '\u{0300}'..='\u{036F}' | '\u{FB00}'..='\u{FB06}' | '\u{F730}'..='\u{F739}' | '\u{00B4}' | '\u{00A8}' | '\u{02C6}'));
+    if !needs {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\u{0300}'..='\u{036F}' => {
+                let base = out.pop();
+                match base.and_then(|b| combine(b, c)) {
+                    Some(composed) => out.push(composed),
+                    // Accent sans lettre connue à coiffer : on garde la lettre, on lâche l'accent.
+                    None => out.extend(base),
+                }
+            }
+            // Accents « d'espacement » placés après la lettre (`E´cole`, extraction RTF ou LaTeX).
+            '\u{00B4}' | '\u{00A8}' | '\u{02C6}' => {
+                let mark = match c {
+                    '\u{00B4}' => '\u{0301}',
+                    '\u{00A8}' => '\u{0308}',
+                    _ => '\u{0302}',
+                };
+                match out.chars().last().and_then(|b| combine(b, mark)) {
+                    Some(composed) => {
+                        out.pop();
+                        out.push(composed);
+                    }
+                    None => out.push(c),
+                }
+            }
+            '\u{FB00}' => out.push_str("ff"),
+            '\u{FB01}' => out.push_str("fi"),
+            '\u{FB02}' => out.push_str("fl"),
+            '\u{FB03}' => out.push_str("ffi"),
+            '\u{FB04}' => out.push_str("ffl"),
+            '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
+            '\u{F730}'..='\u{F739}' => out.push(char::from(b'0' + (c as u32 - 0xF730) as u8)),
+            _ => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Lettre + accent combinant → lettre accentuée (français et latin courant).
+fn combine(base: char, mark: char) -> Option<char> {
+    const TABLE: &[(char, [char; 6])] = &[
+        //        grave  aigu   circ.  tilde  tréma  rond
+        ('a', ['à', 'á', 'â', 'ã', 'ä', 'å']),
+        ('e', ['è', 'é', 'ê', 'ẽ', 'ë', 'e']),
+        ('i', ['ì', 'í', 'î', 'ĩ', 'ï', 'i']),
+        ('o', ['ò', 'ó', 'ô', 'õ', 'ö', 'o']),
+        ('u', ['ù', 'ú', 'û', 'ũ', 'ü', 'ů']),
+        ('y', ['ỳ', 'ý', 'ŷ', 'ỹ', 'ÿ', 'y']),
+        ('n', ['ǹ', 'ń', 'n', 'ñ', 'n', 'n']),
+        ('A', ['À', 'Á', 'Â', 'Ã', 'Ä', 'Å']),
+        ('E', ['È', 'É', 'Ê', 'Ẽ', 'Ë', 'E']),
+        ('I', ['Ì', 'Í', 'Î', 'Ĩ', 'Ï', 'I']),
+        ('O', ['Ò', 'Ó', 'Ô', 'Õ', 'Ö', 'O']),
+        ('U', ['Ù', 'Ú', 'Û', 'Ũ', 'Ü', 'Ů']),
+        ('Y', ['Ỳ', 'Ý', 'Ŷ', 'Ỹ', 'Ÿ', 'Y']),
+        ('N', ['Ǹ', 'Ń', 'N', 'Ñ', 'N', 'N']),
+    ];
+    if mark == '\u{0327}' {
+        return match base {
+            'c' => Some('ç'),
+            'C' => Some('Ç'),
+            _ => None,
+        };
+    }
+    let slot = match mark {
+        '\u{0300}' => 0,
+        '\u{0301}' => 1,
+        '\u{0302}' => 2,
+        '\u{0303}' => 3,
+        '\u{0308}' => 4,
+        '\u{030A}' => 5,
+        _ => return None,
+    };
+    TABLE.iter().find(|(b, _)| *b == base).map(|(_, forms)| forms[slot])
+}
+
 /// Passe en minuscules et retire les accents (français et latin courant).
 pub fn fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -20,6 +107,8 @@ pub fn fold(s: &str) -> String {
             'æ' | 'Æ' => out.push_str("ae"),
             'ß' => out.push_str("ss"),
             '’' | '‘' | '`' | '´' => out.push('\''),
+            // Accent combinant resté seul : il ne change pas le mot.
+            '\u{0300}'..='\u{036F}' => {}
             _ => {
                 for l in c.to_lowercase() {
                     out.push(l);
@@ -149,12 +238,40 @@ pub fn is_noise_chunk(chunk: &str) -> bool {
             transitions += 1;
         }
     }
-    transitions >= 4 && digits >= 3
+    if transitions >= 4 && digits >= 3 {
+        return true;
+    }
+    // Jeton aléatoire à casse mêlée (`9fLmQwRt2XvB8nYcJ4sD`, `kQWERTYbzP7X`) : des
+    // minuscules en bribes très courtes, là où un nom en CamelCase
+    // (`VecteursAleatoiresFinis`) aligne des mots entiers.
+    if len >= 12 {
+        let upper = alnum.iter().filter(|c| c.is_uppercase()).count();
+        let mut runs: Vec<usize> = Vec::new();
+        let mut cur = 0;
+        for c in &alnum {
+            if c.is_lowercase() {
+                cur += 1;
+            } else if cur > 0 {
+                runs.push(cur);
+                cur = 0;
+            }
+        }
+        if cur > 0 {
+            runs.push(cur);
+        }
+        let lower: usize = runs.iter().sum();
+        let mean = lower as f32 / runs.len().max(1) as f32;
+        if upper >= 3 && lower >= 2 && runs.len() >= 2 && ((digits > 0 && mean < 3.0) || mean < 2.0) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Jetons significatifs d'un texte : minuscules, sans accents, sans mots vides ni bruit.
 pub fn tokens(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric())
+    compose(s)
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|chunk| !chunk.is_empty() && !is_noise_chunk(chunk))
         .flat_map(split_words)
         .map(|w| fold(&w))
@@ -248,6 +365,10 @@ const CONTENT_STOPWORDS: &[&str] = &[
     "cinq", "six", "sept", "huit", "neuf", "dix", "egalement", "notamment", "toujours", "jamais", "peuvent",
     "doit", "doivent", "avons", "avez", "sommes", "etes", "nos", "vos", "mes", "tes", "notre", "votre",
     "www", "http", "https", "com", "html", "pdf",
+    // tournures d'énoncés et de démonstrations, présentes partout, qui ne disent pas le sujet
+    "tel", "telle", "tels", "telles", "puis", "existe", "existent", "soient", "montrer", "montrons",
+    "deduire", "deduisons", "deduit", "verifier", "verifie", "justifier", "supposons", "suppose", "posons",
+    "notons", "considerons", "enfin", "ensuite", "donne", "suivantes", "suivants",
     // anglais
     "about", "after", "all", "also", "any", "are", "because", "been", "before", "being", "between", "both",
     "but", "can", "could", "did", "does", "doing", "down", "each", "few", "from", "further", "had", "has",
@@ -258,6 +379,37 @@ const CONTENT_STOPWORDS: &[&str] = &[
     "why", "will", "would", "you", "yours", "page", "see", "one", "two", "three", "may", "use", "used",
     "using", "per", "via", "etc",
 ];
+
+/// Années les plus citées dans un texte (2000 à 2099) : l'année d'un compte rendu, d'une
+/// année scolaire (« 2024-2025 » donne les deux). Une année citée une seule fois au fil
+/// d'un long texte ne compte pas ; au plus deux années.
+pub fn years_in_text(text: &str) -> Vec<u32> {
+    use std::collections::HashMap;
+    let head: String = text.chars().take(20_000).collect();
+    let mut counts: HashMap<u32, u32> = HashMap::new();
+    for tok in head.split(|c: char| !c.is_ascii_digit()) {
+        if tok.len() == 4 {
+            if let Ok(y) = tok.parse::<u32>() {
+                if (2000..=2099).contains(&y) {
+                    *counts.entry(y).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let words = head.split_whitespace().count();
+    let min = if words < 300 { 1 } else { 2 };
+    let mut v: Vec<(u32, u32)> = counts.into_iter().filter(|(_, n)| *n >= min).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
+    let Some(&(top, top_n)) = v.first() else { return Vec::new() };
+    let mut out = vec![top];
+    // L'année voisine, si elle est presque aussi citée (année scolaire 2024-2025).
+    if let Some(&(y, n)) = v.iter().skip(1).find(|(y, _)| y.abs_diff(top) == 1) {
+        if n * 2 >= top_n {
+            out.push(y);
+        }
+    }
+    out
+}
 
 /// Mot-clé d'un contenu : racine (pour comparer), forme lisible (pour expliquer), poids.
 #[derive(Debug, Clone, PartialEq)]
@@ -271,7 +423,7 @@ pub struct Keyword {
 /// (1 + ln fréquence), normalisés à 1 pour le premier. Ne garde que le début du texte.
 pub fn keywords(text: &str, max_terms: usize) -> Vec<Keyword> {
     use std::collections::HashMap;
-    let head: String = text.chars().take(60_000).collect();
+    let head: String = compose(text).chars().take(60_000).collect();
     let mut counts: HashMap<String, (u32, String)> = HashMap::new();
     for chunk in head.split(|c: char| !c.is_alphanumeric()) {
         if chunk.is_empty() || is_noise_chunk(chunk) {

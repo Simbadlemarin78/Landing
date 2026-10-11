@@ -1,7 +1,7 @@
 {
   "name": "landing",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Landing : chaque téléchargement rangé et bien nommé en un clic.",
   "scripts": {
     "tauri": "tauri",

@@ -17,6 +17,10 @@ use landing_core::scan::is_cloud_placeholder;
 
 /// Taille maximale d'un fichier lu (octets).
 const MAX_FILE_BYTES: u64 = 30 * 1024 * 1024;
+/// Mots lisibles qu'il faut dans une image pour la traiter comme un document.
+const OCR_IMAGE_MIN_WORDS: usize = 12;
+/// Même seuil pour un PDF scanné, qui est un document par nature.
+const OCR_SCAN_MIN_WORDS: usize = 8;
 
 /// Ce module sait-il lire le texte de ce type de fichier (fichier qui arrive) ?
 pub fn readable(ext: &str) -> bool {
@@ -100,6 +104,12 @@ fn read_with(path: &Path, allow_ocr: bool) -> Option<Extracted> {
     }
     if image {
         let text = crate::ocr::image_text(path)?;
+        // Photo avec trois mots de panneau, capture d'écran d'une vidéo : des débris qui
+        // donneraient un nom absurde (« Ni NON »). On ne garde que du vrai texte.
+        if !landing_core::naming::looks_like_document(&text, OCR_IMAGE_MIN_WORDS) {
+            crate::info!("OCR : texte trop pauvre pour servir ({} mots), ignoré", text.split_whitespace().count());
+            return None;
+        }
         return Some(Extracted { text: text.chars().take(MAX_TEXT_CHARS).collect(), title: None });
     }
     let bytes = std::fs::read(path).ok()?;
@@ -108,7 +118,14 @@ fn read_with(path: &Path, allow_ocr: bool) -> Option<Extracted> {
         let title = pdf_title(&bytes);
         let text = match pdf_text(&bytes, &name) {
             Some(t) => t,
-            None if allow_ocr => crate::ocr::pdf_text(path)?.chars().take(MAX_TEXT_CHARS).collect(),
+            None if allow_ocr => {
+                let text = crate::ocr::pdf_text(path)?;
+                if !landing_core::naming::looks_like_document(&text, OCR_SCAN_MIN_WORDS) {
+                    crate::info!("OCR : scan illisible ({} mots), ignoré", text.split_whitespace().count());
+                    return None;
+                }
+                text.chars().take(MAX_TEXT_CHARS).collect()
+            }
             None => return None,
         };
         Some(Extracted { text, title })
