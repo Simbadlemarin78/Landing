@@ -42,6 +42,7 @@ Score d'un dossier = somme d'indices indépendants :
 | Ressemblance du nom avec le dossier, ses parents, ses fichiers (pondération IDF) | 3,0 |
 | Contenu ↔ dossier : les mots du texte apparaissent dans le nom du dossier ou de ses fichiers | 3,0 |
 | Choix passés : fichiers au contenu proche rangés ici | 2,5 |
+| Un « frère » dans le dossier : long début de nom commun (`m09mm1cb` près de `m09mm1e`, `DM16_corr` près de `DM16`) | 1,5 |
 | Grande famille : « devis », « billet », « ordonnance »… vers un dossier Administratif, Voyages, Santé (poids propre à chaque famille) | 1,6 |
 | Type de fichier (dossier « Photos » pour une image, racine Musique pour un MP3, dossier plein de PDF…) | 0,9 |
 | Extension apprise | 0,8 |
@@ -100,6 +101,6 @@ Aperçu de l'interface sans Rust : servir `ui/` (par exemple `python -m http.ser
 
 ## Mesurer la qualité
 
-Hors de l'app, un banc d'essai rejoue l'historique réel contre le moteur (index des noms reconstitué, sans contenu des fichiers ni données personnelles dans le dépôt) : chaque rangement passé, avec ce que le moteur savait à ce moment-là ; puis chaque document déjà rangé, comme s'il venait d'arriver. Octobre 2026, PC de Jean : 69 % de premières propositions justes sur l'historique (contre 48 % en 0.2.1), 57 % sur les documents rejoués.
+Hors de l'app, un banc d'essai rejoue l'historique réel contre le moteur (index des noms reconstitué, sans contenu des fichiers ni données personnelles dans le dépôt) : chaque rangement passé, avec ce que le moteur savait à ce moment-là ; puis chaque document déjà rangé, comme s'il venait d'arriver. Octobre 2026, PC de Jean : 69 % de premières propositions justes sur l'historique (contre 48 % en 0.2.1), 60 % sur les documents rejoués (80 % dans les trois premières).
 
 L'onglet Historique affiche, sur 30 jours, la part des fichiers rangés sur la **première** proposition (critère de succès de la V1 : 70 %), avec la répartition 1re proposition / 2e-3e / nouveau dossier / ailleurs, et le nombre de fichiers rangés par des règles. Calcul : `History::stats` (champ `choice` de chaque entrée : 0, 1, 2, -1 Parcourir, -2 nouveau dossier, -3 corbeille, -4 règle).

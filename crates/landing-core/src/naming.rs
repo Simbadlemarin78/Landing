@@ -884,6 +884,10 @@ fn is_section_heading(line: &str, words: &[String]) -> bool {
     if (roman.contains(&first) || first == "Partie" || first == "PARTIE") && words.len() <= 2 {
         return true;
     }
+    // « I CAS PARTICULIERS », « II Étude du modèle » : numéro romain puis majuscule.
+    if roman.contains(&first) && first != "X" && line.split_whitespace().nth(1).and_then(|w| w.chars().next()).map(|c| c.is_uppercase()).unwrap_or(false) {
+        return true;
+    }
     match words {
         [w, ..] if SECTION_WORDS.contains(&w.as_str()) => true,
         [_, w2, ..] if matches!(words[0].as_str(), "premiere" | "deuxieme" | "seconde" | "troisieme" | "first" | "second" | "third") && matches!(w2.as_str(), "partie" | "part") => true,
@@ -1448,6 +1452,7 @@ mod tests {
         assert_eq!(title_from_text("4 heures\nMathématiques I\n").as_deref(), Some("Mathématiques I"));
         assert_eq!(title_from_text("Durée de l'épreuve 3 heures\nConvergence de la série\n").as_deref(), Some("Convergence de la série"));
         assert_eq!(title_from_text("Partie I\n1) Portée d'un tir\nRévision de mécanique\n").as_deref(), Some("Révision de mécanique"));
+        assert_eq!(title_from_text("I CAS PARTICULIERS\nCorrigé de l'épreuve de maths 1\n").as_deref(), Some("Corrigé de l'épreuve de maths 1"));
         assert_eq!(title_from_text("Powered by TCPDF (www.tcpdf.org)\nPlease wait\n"), None);
         // Ligne coupée en fin de page.
         assert_eq!(title_from_text("Épreuves anticipées du\n"), None);

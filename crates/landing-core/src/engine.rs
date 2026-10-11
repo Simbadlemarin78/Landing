@@ -44,6 +44,8 @@ const W_RECENCY: f32 = 0.4;
 const W_ACTIVITY: f32 = 0.2;
 const W_CONCEPT: f32 = 1.6;
 const W_DATE: f32 = 0.6;
+/// Un « frère » du fichier dans le dossier (même début de nom).
+const W_SIBLING: f32 = 1.5;
 /// Apport du titre du document à la ressemblance de nom : quand le nom ne dit rien
 /// (`m09mm1cb`, `WhatsApp Image…`), puis quand il parle déjà (mesuré sur l'historique réel :
 /// au-delà, le titre d'un sujet de concours tire vers le dossier du concours plutôt que
@@ -266,6 +268,51 @@ pub struct FileSignals {
     pub title_all: Vec<String>,
     /// Années les plus citées dans le texte du document.
     pub text_years: Vec<u32>,
+    /// Nom réduit à ses lettres et chiffres (`m09mm1cb`), pour repérer ses « frères »
+    /// dans les dossiers (`m09mm1e.pdf`, l'énoncé du même sujet).
+    pub bare_stem: String,
+}
+
+/// Nom réduit à ses lettres et chiffres, sans marque de copie : `TD_MSA_01_GYR (1)` → `tdmsa01gyr`.
+fn bare_name(file_name: &str) -> String {
+    let (stem, _) = split_name(file_name);
+    let mut st = stem.trim().to_string();
+    // « (1) », « - Copie » : marques de doublon
+    while st.ends_with(')') {
+        match st.rfind('(') {
+            Some(i) if st[i + 1..st.len() - 1].chars().all(|c| c.is_ascii_digit()) => st = st[..i].trim_end().to_string(),
+            _ => break,
+        }
+    }
+    crate::text::fold(&st).chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Ressemblance du nom avec le plus proche « frère » du dossier (0 à 1) : un long début
+/// commun (`m09mm1cb` et `m09mm1e`, `DM16` et `DM16_corr`, `TD_MSA_01_GYR` et
+/// `TD_MSA_01_GYR_C`). Les numéros qui suivent un même préfixe (`IMG_1234`, `IMG_1240`)
+/// ne comptent que si presque tout le nom est commun.
+fn closest_sibling<'a>(bare: &str, f: &'a FolderInfo) -> Option<(f32, &'a String)> {
+    if bare.chars().count() < 4 {
+        return None;
+    }
+    let mut best: Option<(f32, &String)> = None;
+    for name in &f.recent_names {
+        let other = bare_name(name);
+        if other == bare || other.chars().count() < 4 {
+            continue;
+        }
+        let lcp = bare.chars().zip(other.chars()).take_while(|(a, b)| a == b).count();
+        let shorter = bare.chars().count().min(other.chars().count());
+        if lcp < 4 {
+            continue;
+        }
+        let ratio = lcp as f32 / shorter as f32;
+        let strength = ((ratio - 0.6) / 0.4).clamp(0.0, 1.0);
+        if strength > best.map(|b| b.0).unwrap_or(0.0) {
+            best = Some((strength, name));
+        }
+    }
+    best
 }
 
 impl FileSignals {
@@ -281,6 +328,7 @@ impl FileSignals {
             title_stems: Vec::new(),
             title_all: Vec::new(),
             text_years: Vec::new(),
+            bare_stem: bare_name(file_name),
         }
     }
 
@@ -818,6 +866,15 @@ fn score_folder(
         reasons.push(Reason::PastChoices);
     }
 
+    // 4 bis. Un « frère » du fichier dans le dossier (énoncé et corrigé d'un même sujet).
+    let closest = info.and_then(|f| closest_sibling(&sig.bare_stem, f));
+    let sibling = closest.map(|c| c.0).unwrap_or(0.0) * name_info.max(0.3);
+    if sibling >= 0.5 && !reasons.iter().any(|r| matches!(r, Reason::SimilarFile(_))) {
+        if let Some((_, name)) = closest {
+            reasons.push(Reason::SimilarFile(name.clone()));
+        }
+    }
+
     // 5 bis. Grande famille (devis → Administratif) et dates (2026 ↔ « … 2025-2027 »).
     let concept = info.map(|f| concept_match(sig, f)).unwrap_or(0.0);
     let date = info.map(|f| date_match(&document_years(sig), &folder_years(index, f))).unwrap_or(0.0);
@@ -840,13 +897,14 @@ fn score_folder(
 
     // La date départage des dossiers déjà indiqués ; seule, elle ne désigne rien (un
     // README qui cite 2025 n'a rien à faire dans « Prépa 2022-2025 »).
-    let other = W_SOURCE * source + W_DEEP * deep + W_LEARNED_STEMS * lstems + W_LEXICAL * lex + W_CONTENT_LABELS * content_labels + W_LEARNED_CONTENT * lcontent + W_CONCEPT * concept;
+    let other = W_SOURCE * source + W_DEEP * deep + W_LEARNED_STEMS * lstems + W_LEXICAL * lex + W_SIBLING * sibling + W_CONTENT_LABELS * content_labels + W_LEARNED_CONTENT * lcontent + W_CONCEPT * concept;
     let date = if date > 0.0 { date * (other / 1.5).clamp(0.0, 1.0) } else { date };
     let parts = vec![
         ("source", W_SOURCE * source),
         ("contenu_dossier", W_DEEP * deep),
         ("nom_appris", W_LEARNED_STEMS * lstems),
         ("nom", W_LEXICAL * lex),
+        ("voisin", W_SIBLING * sibling),
         ("contenu_nom", W_CONTENT_LABELS * content_labels),
         ("contenu_appris", W_LEARNED_CONTENT * lcontent),
         ("type", W_KIND * kind),
@@ -1414,6 +1472,31 @@ mod tests {
         let idx = scan(&roots, &ScanOptions::default());
         let colle = idx.folders.iter().find(|f| f.path.ends_with("Programmes de colle")).unwrap();
         assert!(kind_affinity(FileKind::Installer, colle) < 0.5);
+    }
+
+    #[test]
+    fn siblings_and_titles_place_cryptic_names() {
+        let t = TempDir::new("siblings");
+        for f in [
+            "Documents/Maths/DS/DS07/m09mm1e.pdf",
+            "Documents/Maths/DS/DS07/Notes DS07.pdf",
+            "Documents/Maths/DS/DS02/m12mm2e.pdf",
+            "Documents/SI/TD/Gyropode/notice gyropode segway.pdf",
+            "Documents/SI/Cours/cours statique.pdf",
+        ] {
+            t.file(f, b"x");
+        }
+        let roots = vec![Root { path: t.path().join("Documents"), role: RootRole::Documents }];
+        let idx = scan(&roots, &ScanOptions::default());
+        let none = Learned::default();
+        let ci = ContentIndex::default();
+        // Le corrigé (`…cb`) rejoint l'énoncé (`…e`) du même sujet.
+        let s = suggest(&idx, &none, &ci, &FileSignals::new("m09mm1cb.pdf", None), NOW, 3);
+        assert!(s.folders[0].path.ends_with("DS07"), "{:?}", s.folders.iter().map(|f| &f.path).collect::<Vec<_>>());
+        // Un nom-code muet suit le titre du document.
+        let sig = FileSignals::new("TD_MSA_01_GYR.pdf", None).with_title(Some("Gyropode Segway"));
+        let s = suggest(&idx, &none, &ci, &sig, NOW, 3);
+        assert!(s.folders[0].path.ends_with("Gyropode"), "{:?}", s.folders.iter().map(|f| &f.path).collect::<Vec<_>>());
     }
 
     #[test]
