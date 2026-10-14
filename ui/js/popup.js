@@ -25,7 +25,15 @@ import { glyphs, extLabel, esc } from "./glyphs.js";
  * Choix de l'utilisateur pour un fichier.
  * `touched` : l'utilisateur a choisi lui-même le dossier ; `nameTouched` : il a modifié le nom.
  * Tant qu'il n'a rien touché, les propositions peuvent se mettre à jour (contenu lu plus tard).
- * @typedef {{ choice: number | "new" | "browse", chosenPath: string | null, browsePath: string | null, newName: string, name: string, extract: boolean, error: string | null, touched: boolean, nameTouched: boolean }} Selection
+ * @typedef {{ choice: number | "new" | "browse", chosenPath: string | null, browsePath: string | null, newName: string, name: string, extract: boolean, error: string | null, touched: boolean, nameTouched: boolean, nav: Nav | null }} Selection
+ */
+/**
+ * Dossier ouvert dans la fenêtre (descendre sous une proposition, créer un sous-dossier).
+ * `newName` : sous-dossier à créer au moment de ranger ; `focus` : sous-dossier en surbrillance.
+ * @typedef {{ path: string, newName: string | null, typing: boolean, focus: number }} Nav
+ * @typedef {{ label: string, path: string }} Crumb
+ * @typedef {{ name: string, path: string, files: number, folders: number, likely: boolean }} SubFolder
+ * @typedef {{ path: string, label: string, crumbs: Crumb[], children: SubFolder[], recent: string[], parent: string | null }} FolderView
  */
 
 const root = /** @type {HTMLElement} */ (document.getElementById("app"));
@@ -69,6 +77,7 @@ async function hide() {
   autoNotes = [];
   trashNotes = [];
   previewOn = false;
+  folderViews.clear();
   await invoke("popup_hide");
 }
 
@@ -175,6 +184,7 @@ function selectionFor(item) {
       name: item.names[0] ?? item.stem,
       extract: item.kind === "archive" && ["zip", "7z", "tar", "tgz", "tar.gz", "rar"].includes(item.ext.toLowerCase()),
       error: null,
+      nav: null,
     };
     selections.set(item.id, s);
   }
@@ -212,6 +222,14 @@ function choose(s, item, choice) {
 /** Destination effective d'un fichier. @param {Item} item */
 function destinationOf(item) {
   const s = selectionFor(item);
+  if (s.nav) {
+    const base = s.nav.path.replace(/[\\/]+$/, "");
+    const sep = base.includes("\\") ? "\\" : "/";
+    if (s.nav.newName) return { folder: `${base}${sep}${s.nav.newName}`, create: true, choice: -2, label: s.nav.newName };
+    const i = item.folders.findIndex((f) => samePath(f.path, base));
+    const label = folderViews.get(viewKey(item, s.nav.path))?.view?.label ?? base.split(/[\\/]/).filter(Boolean).pop() ?? base;
+    return { folder: base, create: false, choice: i >= 0 ? i : -1, label };
+  }
   if (s.choice === "new" && item.newFolder) {
     const sep = item.newFolder.parent.includes("\\") ? "\\" : "/";
     const parent = item.newFolder.parent.replace(/[\\/]+$/, "");
@@ -246,18 +264,172 @@ function reasonText(reasons) {
   return f ? f(r.detail ?? "", r.count ?? 0) : "";
 }
 
+// ---------------------------------------------------------------------------
+// Dossier ouvert : descendre d'un cran, créer un sous-dossier, puis ranger
+// ---------------------------------------------------------------------------
+
+/** @type {Map<string, { status: "loading" | "ready" | "error", view?: FolderView, error?: string }>} */
+const folderViews = new Map();
+
+/** @param {Item} item @param {string} path */
+function viewKey(item, path) {
+  return `${item.id}|${path}`;
+}
+
+/** @param {string} a @param {string} b */
+function samePath(a, b) {
+  const n = (/** @type {string} */ p) => p.replace(/[\\/]+$/, "").toLowerCase();
+  return n(a) === n(b);
+}
+
+/** Caractères interdits dans un nom de dossier Windows. */
+const BAD_FOLDER_CHARS = /[<>:"/\\|?*\u0000-\u001f]/;
+
+/** @param {Item} item @param {Selection} s */
+function renderNavigator(item, s) {
+  const nav = /** @type {Nav} */ (s.nav);
+  const v = folderViews.get(viewKey(item, nav.path));
+  const fv = v?.view;
+  const crumbs = fv?.crumbs ?? [];
+  const crumbHtml = crumbs
+    .map((c, i) =>
+      i === crumbs.length - 1 && !nav.newName
+        ? `<span class="crumb current">${esc(c.label)}</span>`
+        : `<button class="crumb" data-nav="${esc(c.path)}">${esc(c.label)}</button>`,
+    )
+    .join(`<span class="crumb-sep">›</span>`);
+  const head = `
+    <div class="nav-head">
+      <button class="icon-btn" data-act="nav-up" ${fv?.parent || nav.newName ? "" : "disabled"} title="${esc(t.navUp)}" aria-label="${esc(t.navUp)}">${glyphs.back}</button>
+      <div class="crumbs">${crumbHtml}${nav.newName ? `<span class="crumb-sep">›</span><span class="crumb current">${esc(nav.newName)}</span>` : ""}</div>
+      <button class="link-btn nav-exit" data-act="nav-exit">${esc(t.navExit)}</button>
+    </div>`;
+  const label = nav.newName ?? fv?.label ?? nav.path.split(/[\\/]/).filter(Boolean).pop() ?? nav.path;
+  const trail = nav.newName ? t.navNewDest : crumbs.slice(0, -1).map((c) => c.label).join(" › ");
+  const why = !nav.newName && fv?.recent.length ? t.reasons.similar_file(fv.recent.join(", ")) : "";
+  const sign = `
+    <div class="choice nav-sign" aria-checked="true">
+      <span class="glyph">${nav.newName ? glyphs.plus : glyphs.folder}</span>
+      <span class="label-line"><span class="arrow">${glyphs.land}</span><span class="label">${esc(label)}</span></span>
+      ${trail ? `<span class="trail">${esc(trail)}</span>` : ""}
+      ${why ? `<span class="why">${esc(why)}</span>` : ""}
+    </div>`;
+  let list;
+  if (nav.newName) {
+    list = `<p class="nav-note">${esc(t.navNewNote)} <button class="link-btn" data-act="nav-new-cancel">${esc(t.navNewCancel)}</button></p>`;
+  } else if (!v || v.status === "loading") {
+    list = `<div class="nav-empty"><span class="spinner" aria-hidden="true"></span>${esc(t.navLoading)}</div>`;
+  } else if (v.status === "error" || !fv) {
+    list = `<div class="nav-empty">${esc(v.error ?? t.error)}</div>`;
+  } else {
+    const rows = fv.children.map(
+      (c, i) => `
+      <li><button class="nav-row ${nav.focus === i ? "focus" : ""}" data-nav="${esc(c.path)}" title="${esc(t.openFolder)}">
+        <span class="glyph">${glyphs.folder}</span>
+        <span class="nav-name">${esc(c.name)}</span>
+        ${c.likely ? `<span class="nav-likely">${esc(t.navLikely)}</span>` : ""}
+        <span class="nav-count">${esc(t.navCount(c.files, c.folders))}</span>
+        <span class="chev">${glyphs.chevron}</span>
+      </button></li>`,
+    );
+    const newRow = nav.typing
+      ? `<li class="nav-new"><span class="glyph">${glyphs.plus}</span><input id="nav-new-name" spellcheck="false" autocomplete="off" placeholder="${esc(t.navNewPlaceholder)}" aria-label="${esc(t.navNew)}"></li>`
+      : `<li><button class="nav-row minor" data-act="nav-new"><span class="glyph">${glyphs.plus}</span><span class="nav-name">${esc(t.navNew)}</span></button></li>`;
+    list = `
+      ${fv.children.length ? "" : `<p class="nav-note">${esc(t.navNoSub)}</p>`}
+      <ul class="nav-list">${rows.join("")}</ul>
+      <ul class="nav-list nav-tools">${newRow}
+        <li><button class="nav-row minor" data-choice="browse"><span class="glyph">${glyphs.reveal}</span><span class="nav-name">${esc(t.browse)}</span></button></li>
+      </ul>`;
+  }
+  return `<div class="nav">${head}${sign}${list}</div>`;
+}
+
+/**
+ * Ouvre un dossier dans la fenêtre (depuis une proposition, un sous-dossier, le chemin).
+ * @param {Item} item @param {string} path
+ */
+async function openFolder(item, path) {
+  const s = selectionFor(item);
+  s.nav = { path, newName: null, typing: false, focus: -1 };
+  s.touched = true;
+  // On cherche le bon dossier : pas de « plus tard » automatique pendant ce temps.
+  stopTimer();
+  const k = viewKey(item, path);
+  const cached = folderViews.get(k);
+  if (cached?.status === "ready" && cached.view) s.nav.focus = cached.view.children.findIndex((c) => c.likely);
+  render();
+  await present(false);
+  if (cached?.status === "ready") return;
+  folderViews.set(k, { status: "loading" });
+  try {
+    /** @type {FolderView} */
+    const fv = await invoke("list_folder", { id: item.id, path });
+    folderViews.set(k, { status: "ready", view: fv });
+    if (s.nav?.path === path) s.nav.focus = fv.children.findIndex((c) => c.likely);
+  } catch (e) {
+    folderViews.set(k, { status: "error", error: errorText(e) });
+  }
+  if (view === "queue" && activeId === item.id && s.nav?.path === path) {
+    render();
+    await present(false);
+  }
+}
+
+/** @param {Item} item */
+async function navUp(item) {
+  const s = selectionFor(item);
+  if (!s.nav) return;
+  if (s.nav.newName) {
+    s.nav.newName = null;
+    render();
+    return present(false);
+  }
+  const parent = folderViews.get(viewKey(item, s.nav.path))?.view?.parent;
+  if (parent) await openFolder(item, parent);
+}
+
+/** @param {Item} item */
+async function navExit(item) {
+  const s = selectionFor(item);
+  s.nav = null;
+  render();
+  await present(false);
+}
+
+/** Valide le nom tapé pour le nouveau sous-dossier. @param {Item} item */
+async function confirmNewSub(item) {
+  const s = selectionFor(item);
+  const input = /** @type {HTMLInputElement | null} */ (document.getElementById("nav-new-name"));
+  if (!s.nav || !input) return;
+  const name = input.value.trim().replace(/[. ]+$/, "");
+  if (!name || BAD_FOLDER_CHARS.test(name)) {
+    s.error = t.navBadName;
+    render();
+    return present(false);
+  }
+  s.error = null;
+  s.nav.newName = name;
+  s.nav.typing = false;
+  render();
+  await present(false);
+}
+
 /** @param {Item} item @param {Selection} s */
 function renderChoices(item, s) {
+  if (s.nav) return renderNavigator(item, s);
+  const openBtn = (/** @type {string} */ path) =>
+    `<button class="choice-open" data-open="${esc(path)}" title="${esc(t.openFolder)}" aria-label="${esc(t.openFolder)}">${glyphs.chevron}</button>`;
   const rows = item.folders.map((f, i) => {
     const on = s.choice === i;
     const why = reasonText(f.reasons);
     return `
-      <li><button class="choice" role="radio" aria-checked="${on}" data-choice="${i}">
+      <li class="has-open"><button class="choice" role="radio" aria-checked="${on}" data-choice="${i}">
         <kbd>${i + 1}</kbd>
         <span class="label-line"><span class="arrow">${glyphs.land}</span><span class="label">${esc(f.label)}</span></span>
         ${f.trail ? `<span class="trail">${esc(f.trail)}</span>` : ""}
         ${on && why ? `<span class="why">${esc(why)}</span>` : ""}
-      </button></li>`;
+      </button>${openBtn(f.path)}</li>`;
   });
   if (item.newFolder) {
     const on = s.choice === "new";
@@ -272,11 +444,11 @@ function renderChoices(item, s) {
   }
   const browsing = s.choice === "browse" && s.browsePath;
   rows.push(`
-    <li><button class="choice minor" role="radio" aria-checked="${s.choice === "browse"}" data-choice="browse">
+    <li class="${browsing ? "has-open" : ""}"><button class="choice minor" role="radio" aria-checked="${s.choice === "browse"}" data-choice="browse">
       <span class="glyph">${glyphs.folder}</span>
       <span class="label">${esc(browsing ? (s.browsePath ?? "").split(/[\\/]/).filter(Boolean).pop() : t.browse)}</span>
       ${browsing ? `<span class="trail">${esc(s.browsePath)}</span>` : ""}
-    </button></li>`);
+    </button>${browsing ? openBtn(/** @type {string} */ (s.browsePath)) : ""}</li>`);
   return `<ol class="choices" role="radiogroup" aria-label="${esc(t.destination)}">${rows.join("")}</ol>`;
 }
 
@@ -505,7 +677,7 @@ async function commit(item, openAfter = false) {
     return false;
   }
   const name = s.name.trim();
-  if (!name || (dest.create && !s.newName.trim())) return false;
+  if (!name || (dest.create && !dest.label)) return false;
   busy = true;
   try {
     const cmd = s.extract ? "extract_item" : "commit_item";
@@ -585,10 +757,12 @@ async function answerProposal(accept) {
 
 /** @param {Item} item */
 async function browse(item) {
+  const s = selectionFor(item);
+  const here = s.nav?.path ?? (typeof s.choice === "number" ? item.folders[s.choice]?.path : null) ?? null;
   /** @type {string | null} */
-  const path = await invoke("pick_folder");
+  const path = await invoke("pick_folder", { start: here });
   if (path) {
-    const s = selectionFor(item);
+    s.nav = null;
     choose(s, item, "browse");
     s.browsePath = path;
   }
@@ -839,6 +1013,10 @@ root.addEventListener("click", async (ev) => {
     render();
     return present(false);
   }
+  const openBtn = target.closest("[data-open]");
+  if (openBtn && item) return openFolder(item, /** @type {string} */ (openBtn.getAttribute("data-open")));
+  const navBtn = target.closest("[data-nav]");
+  if (navBtn && item) return openFolder(item, /** @type {string} */ (navBtn.getAttribute("data-nav")));
   const choiceBtn = target.closest("[data-choice]");
   if (choiceBtn && item) {
     const c = choiceBtn.getAttribute("data-choice");
@@ -872,6 +1050,21 @@ root.addEventListener("click", async (ev) => {
       return refresh();
     case "preview":
       return togglePreview();
+    case "nav-up":
+      return item ? navUp(item) : undefined;
+    case "nav-exit":
+      return item ? navExit(item) : undefined;
+    case "nav-new": {
+      if (!item) return;
+      const s = selectionFor(item);
+      if (s.nav) s.nav.typing = true;
+      render();
+      await present(false);
+      /** @type {HTMLInputElement | null} */ (document.getElementById("nav-new-name"))?.focus();
+      return;
+    }
+    case "nav-new-cancel":
+      return item ? navUp(item) : undefined;
     case "open-file":
       if (item) await invoke("open_item", { id: item.id }).catch(() => {});
       return;
@@ -963,6 +1156,21 @@ document.addEventListener("keydown", async (ev) => {
   const item = items.find((i) => i.id === activeId);
   if (!item) return;
   const inInput = /** @type {HTMLElement} */ (ev.target).tagName === "INPUT" && /** @type {HTMLInputElement} */ (ev.target).type !== "checkbox";
+  const sel = selectionFor(item);
+  // Nom du nouveau sous-dossier : Entrée le valide (on range ensuite), Échap renonce.
+  if (/** @type {HTMLElement} */ (ev.target).id === "nav-new-name") {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      return confirmNewSub(item);
+    }
+    if (ev.key === "Escape" && sel.nav) {
+      ev.preventDefault();
+      sel.nav.typing = false;
+      render();
+      return present(false);
+    }
+    return;
+  }
   if (ev.key === "Enter") {
     ev.preventDefault();
     return commitActive(ev.ctrlKey);
@@ -970,6 +1178,7 @@ document.addEventListener("keydown", async (ev) => {
   if (ev.key === "Escape") {
     ev.preventDefault();
     if (inInput) return /** @type {HTMLElement} */ (ev.target).blur();
+    if (sel.nav) return sel.nav.newName ? navUp(item) : navExit(item);
     if (previewOn) return togglePreview();
     await invoke("defer_items", { ids: items.map((i) => i.id) });
     return hide();
@@ -985,6 +1194,34 @@ document.addEventListener("keydown", async (ev) => {
     return trashActive();
   }
   const s = selectionFor(item);
+  // Dossier ouvert : ↑↓ parcourent les sous-dossiers, → y entre, ← remonte.
+  if (s.nav) {
+    const fv = folderViews.get(viewKey(item, s.nav.path))?.view;
+    const n = fv?.children.length ?? 0;
+    if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && n && !s.nav.newName) {
+      ev.preventDefault();
+      s.nav.focus = ev.key === "ArrowDown" ? (s.nav.focus + 1) % n : (s.nav.focus <= 0 ? n - 1 : s.nav.focus - 1);
+      render();
+      await present(false);
+      root.querySelector(".nav-row.focus")?.scrollIntoView({ block: "nearest" });
+    } else if (ev.key === "ArrowRight" && fv && s.nav.focus >= 0 && !s.nav.newName) {
+      ev.preventDefault();
+      return openFolder(item, fv.children[s.nav.focus].path);
+    } else if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      return navUp(item);
+    }
+    return;
+  }
+  // → : ouvrir le dossier choisi pour descendre d'un cran.
+  if (ev.key === "ArrowRight") {
+    const path = typeof s.choice === "number" ? item.folders[s.choice]?.path : s.choice === "browse" ? s.browsePath : null;
+    if (path) {
+      ev.preventDefault();
+      return openFolder(item, path);
+    }
+    return;
+  }
   const order = [...item.folders.map((_, i) => i), ...(item.newFolder ? ["new"] : [])];
   if (/^[1-9]$/.test(ev.key) && Number(ev.key) <= item.folders.length) {
     choose(s, item, Number(ev.key) - 1);

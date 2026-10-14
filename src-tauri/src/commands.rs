@@ -121,10 +121,163 @@ pub async fn preview_item(core: State<'_, Core>, id: String) -> CmdResult<crate:
     tauri::async_runtime::spawn_blocking(move || crate::preview::make(&path)).await.map_err(|e| e.to_string())
 }
 
+/// Étape du chemin d'un dossier (« Documents › HEC › Cours »), cliquable.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Crumb {
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubFolder {
+    pub name: String,
+    pub path: String,
+    pub files: u32,
+    pub folders: u32,
+    /// Le sous-dossier où ce fichier irait le plus probablement.
+    pub likely: bool,
+}
+
+/// Un dossier ouvert dans la fenêtre de rangement : son chemin, ses sous-dossiers,
+/// ses derniers fichiers (pour le reconnaître).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderView {
+    pub path: String,
+    pub label: String,
+    pub crumbs: Vec<Crumb>,
+    pub children: Vec<SubFolder>,
+    pub recent: Vec<String>,
+    pub parent: Option<String>,
+}
+
+/// Fichiers et sous-dossiers visibles d'un dossier (au plus `cap` de chaque, pour rester rapide).
+fn count_entries(dir: &Path, cap: u32) -> (u32, u32) {
+    let (mut files, mut folders) = (0u32, 0u32);
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if md.is_dir() {
+                if !landing_core::scan::is_skipped_dir(&name, &md) {
+                    folders += 1;
+                }
+            } else if !landing_core::download::is_ignored_name(&name) {
+                files += 1;
+            }
+            if files >= cap && folders >= cap {
+                break;
+            }
+        }
+    }
+    (files.min(cap), folders.min(cap))
+}
+
+/// Ouvre un dossier dans la fenêtre de rangement : pour descendre d'un cran sous un
+/// dossier proposé, ou y créer un sous-dossier, avant de ranger.
 #[tauri::command]
-pub async fn pick_folder(app: AppHandle) -> Option<String> {
+pub async fn list_folder(core: State<'_, Core>, id: String, path: String) -> CmdResult<FolderView> {
+    let core: Arc<AppCore> = core.inner().clone();
+    let item = core.item(&id).ok_or_else(|| "fichier introuvable".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = PathBuf::from(&path);
+        if !dir.is_dir() {
+            return Err("ce dossier n'existe plus".to_string());
+        }
+        // Sous-dossiers et derniers fichiers.
+        let mut children: Vec<(String, PathBuf)> = Vec::new();
+        let mut files: Vec<(String, u64)> = Vec::new();
+        for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if md.is_dir() {
+                if !landing_core::scan::is_skipped_dir(&name, &md) {
+                    children.push((name, e.path()));
+                }
+            } else if !landing_core::download::is_ignored_name(&name) {
+                let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                files.push((name, mtime));
+            }
+        }
+        children.sort_by_key(|(n, _)| landing_core::text::fold(n));
+        files.sort_by(|a, b| b.1.cmp(&a.1));
+
+        // Le sous-dossier le plus probable pour ce fichier, d'après le moteur.
+        let paths: Vec<PathBuf> = children.iter().map(|(_, p)| p.clone()).collect();
+        let rates = core.rate_folders(&item, &paths);
+        let likely = rates
+            .iter()
+            .enumerate()
+            .filter(|(_, (evidence, _))| *evidence >= 0.6)
+            .max_by(|a, b| a.1 .1.partial_cmp(&b.1 .1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i);
+        let mut subs: Vec<SubFolder> = children
+            .iter()
+            .enumerate()
+            .map(|(i, (name, p))| {
+                let (files, folders) = count_entries(p, 999);
+                SubFolder { name: name.clone(), path: p.to_string_lossy().into_owned(), files, folders, likely: Some(i) == likely }
+            })
+            .collect();
+        // Le plus probable en tête, les autres dans l'ordre alphabétique.
+        if let Some(i) = likely {
+            let s = subs.remove(i);
+            subs.insert(0, s);
+        }
+
+        // Chemin depuis la racine (« Documents › HEC › Cours »).
+        let index = core.index.read().unwrap();
+        let root = index.roots.iter().filter(|r| fsops::is_inside(&dir, &r.path)).max_by_key(|r| r.path.as_os_str().len());
+        let mut crumbs: Vec<Crumb> = Vec::new();
+        match root {
+            Some(r) => {
+                crumbs.push(Crumb { label: crate::state::root_label(r), path: r.path.to_string_lossy().into_owned() });
+                let mut acc = r.path.clone();
+                if let Ok(rel) = dir.strip_prefix(&r.path) {
+                    for c in rel.components() {
+                        acc.push(c);
+                        crumbs.push(Crumb { label: c.as_os_str().to_string_lossy().into_owned(), path: acc.to_string_lossy().into_owned() });
+                    }
+                }
+            }
+            None => {
+                let mut acc = PathBuf::new();
+                for c in dir.components() {
+                    acc.push(c);
+                    if matches!(c, std::path::Component::RootDir) {
+                        continue;
+                    }
+                    let label = c.as_os_str().to_string_lossy().trim_end_matches(['\\', '/']).to_string();
+                    crumbs.push(Crumb { label, path: acc.to_string_lossy().into_owned() });
+                }
+            }
+        }
+        // On remonte jusqu'à la racine, pas au-delà (ni au-dessus d'un lecteur).
+        let parent = if crumbs.len() >= 2 { Some(crumbs[crumbs.len() - 2].path.clone()) } else { None };
+        let label = crumbs.last().map(|c| c.label.clone()).unwrap_or_else(|| path.clone());
+        Ok(FolderView {
+            path: dir.to_string_lossy().into_owned(),
+            label,
+            crumbs,
+            children: subs,
+            recent: files.into_iter().take(3).map(|(n, _)| n).collect(),
+            parent,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// `start` : dossier où ouvrir la fenêtre de Windows (celui qu'on regarde), sinon la première racine.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, start: Option<String>) -> Option<String> {
     let title = if crate::lang() == "fr" { "Choisir le dossier de destination" } else { "Choose the destination folder" };
-    let start = app.state::<Core>().paths.read().unwrap().roots.first().map(|r| r.path.clone());
+    let start = start
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| app.state::<Core>().paths.read().unwrap().roots.first().map(|r| r.path.clone()));
     tauri::async_runtime::spawn_blocking(move || {
         let mut dlg = app.dialog().file().set_title(title);
         if let Some(dir) = start {

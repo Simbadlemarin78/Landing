@@ -10,7 +10,7 @@ Quand un téléchargement se termine, une petite fenêtre apparaît en bas à dr
 
 ## Installer (testeurs)
 
-Lancer `Landing_0.2.3_x64-setup.exe` (dans `target\release\bundle\nsis\` après `npx tauri build`). L'installeur n'est pas encore signé : Windows affiche « Windows a protégé votre ordinateur » ; cliquer sur « Informations complémentaires », puis « Exécuter quand même ». Landing s'installe pour l'utilisateur courant (sans droits d'administrateur), démarre avec Windows, et vit dans la zone de notification.
+Lancer `Landing_0.2.4_x64-setup.exe` (dans `target\release\bundle\nsis\` après `npx tauri build`). L'installeur n'est pas encore signé : Windows affiche « Windows a protégé votre ordinateur » ; cliquer sur « Informations complémentaires », puis « Exécuter quand même ». Landing s'installe pour l'utilisateur courant (sans droits d'administrateur), démarre avec Windows, et vit dans la zone de notification.
 
 ## Démarrer (développement)
 

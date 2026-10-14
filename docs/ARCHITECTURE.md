@@ -60,6 +60,7 @@ Garde-fous, tous issus d'essais sur de vrais téléchargements :
 - **Copies d'un même dossier** (Bureau local et Bureau dans OneDrive) : une seule proposition — celle déjà utilisée, sinon la plus active, sinon la copie locale. Une vieille copie d'un dossier déplacé (même nom, 60 % de fichiers en commun) compte comme copie.
 - **Racines et fourre-tout** : leur ressemblance de contenu compte moitié (« Documents » mêle tous les sujets), sauf la racine Musique, Images ou Vidéos pour un fichier de ce type.
 - **Dates** : seules, elles ne désignent rien ; un document plus récent que la période du dossier est pénalisé, un plus ancien (annales) non.
+- **Dossier ouvert dans la fenêtre** (`list_folder`, flèche › ou touche →) : les sous-dossiers d'une proposition, lus sur le disque, le plus probable pour ce fichier en tête (`engine::rate_folders`, indices ≥ 0,6) ; un sous-dossier à créer n'est créé qu'au rangement. Le dossier finalement choisi est appris comme n'importe quel rangement.
 - **Fichiers en attente** : après chaque rangement, leurs propositions sont recalculées en arrière-plan (un dossier créé, une habitude prise profitent au fichier suivant du grand ménage).
 
 La source pèse le plus : **un seul rangement** depuis une page suffit pour que le fichier suivant de cette page propose le même dossier en premier. La clé `page:` garde l'hôte, le chemin et les paramètres stables de la page d'origine (`moodle.hec.fr/course/view.php?id=42`), ce qui distingue deux cours d'un même site.

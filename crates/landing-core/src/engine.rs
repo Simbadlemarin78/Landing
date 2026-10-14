@@ -1061,6 +1061,26 @@ fn default_root(index: &FolderIndex, kind: FileKind) -> Option<PathBuf> {
         .map(|r| r.path.clone())
 }
 
+/// Indices et note du moteur pour des dossiers précis (les sous-dossiers que
+/// l'utilisateur ouvre dans la fenêtre), dans l'ordre donné : `(indices, note)`.
+pub fn rate_folders(
+    index: &FolderIndex,
+    learned: &Learned,
+    content_index: &ContentIndex,
+    sig: &FileSignals,
+    paths: &[PathBuf],
+    now_secs: u64,
+) -> Vec<(f32, f32)> {
+    paths
+        .iter()
+        .map(|p| {
+            let info = index.find(p).map(|i| &index.folders[i]);
+            let s = score_folder(index, learned, content_index, sig, p, info, now_secs);
+            (s.evidence, s.score)
+        })
+        .collect()
+}
+
 /// Propose jusqu'à `k` dossiers, du plus au moins probable, et éventuellement un dossier à créer.
 pub fn suggest(
     index: &FolderIndex,

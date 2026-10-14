@@ -133,6 +133,7 @@ fn main() {
             commands::dismiss_item,
             commands::open_item,
             commands::preview_item,
+            commands::list_folder,
             commands::pick_folder,
             commands::commit_item,
             commands::extract_item,

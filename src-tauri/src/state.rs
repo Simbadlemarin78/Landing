@@ -489,13 +489,27 @@ impl AppCore {
         self.place(item);
     }
 
-    /// Dossiers proposés, d'après ce qu'on sait du fichier et ce que l'app a appris.
-    fn place(&self, item: &mut PendingItem) {
-        let signals = FileSignals::new(&item.file_name, item.host.as_deref())
+    /// Tout ce que le moteur sait d'un fichier en attente.
+    fn signals_of(item: &PendingItem) -> FileSignals {
+        FileSignals::new(&item.file_name, item.host.as_deref())
             .with_sources(item.sources.clone())
             .with_content(item.signals.content.clone())
             .with_title(item.signals.title.as_deref())
-            .with_text_years(item.signals.years.clone());
+            .with_text_years(item.signals.years.clone())
+    }
+
+    /// Indices du moteur pour des dossiers précis (sous-dossiers ouverts dans la fenêtre).
+    pub fn rate_folders(&self, item: &PendingItem, paths: &[PathBuf]) -> Vec<(f32, f32)> {
+        let signals = Self::signals_of(item);
+        let learned = self.learned.read().unwrap();
+        let index = self.index.read().unwrap();
+        let content_index = self.content_index.read().unwrap();
+        engine::rate_folders(&index, &learned, &content_index, &signals, paths, now_ms() / 1000)
+    }
+
+    /// Dossiers proposés, d'après ce qu'on sait du fichier et ce que l'app a appris.
+    fn place(&self, item: &mut PendingItem) {
+        let signals = Self::signals_of(item);
         let learned = self.learned.read().unwrap();
         let index = self.index.read().unwrap();
         let content_index = self.content_index.read().unwrap();

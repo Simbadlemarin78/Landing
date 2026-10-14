@@ -210,6 +210,11 @@ pub fn raw_attributes(md: &fs::Metadata) -> u32 {
     attributes(md)
 }
 
+/// Dossier qu'on ne montre ni n'indexe : caché, système, ou technique (`node_modules`…).
+pub fn is_skipped_dir(name: &str, md: &fs::Metadata) -> bool {
+    should_skip_dir(name, md)
+}
+
 fn should_skip_dir(name: &str, md: &fs::Metadata) -> bool {
     if name.starts_with('.') || name.starts_with('$') || name.starts_with('~') {
         return true;

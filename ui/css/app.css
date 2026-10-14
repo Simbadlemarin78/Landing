@@ -365,6 +365,80 @@ body.popup { overflow: hidden; }
 .choice[aria-checked="true"].minor { color: var(--sign-ink); }
 .choice[aria-checked="true"].minor .glyph { color: var(--sign-ink); }
 
+/* Flèche « ouvrir ce dossier » au bout de chaque proposition. */
+.choices li { position: relative; }
+.choices li.has-open > .choice { padding-right: 40px; }
+.choice-open {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-s);
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+}
+.choice-open:hover { background: var(--surface-3); color: var(--ink); }
+.choice[aria-checked="true"] + .choice-open { color: var(--sign-ink); }
+.choice[aria-checked="true"] + .choice-open:hover { background: color-mix(in srgb, var(--sign-ink) 12%, var(--sign)); }
+
+/* Dossier ouvert : chemin, panneau du dossier, sous-dossiers. */
+.nav-head { display: flex; align-items: center; gap: 4px; margin: -2px 0 6px; min-width: 0; }
+.nav-head .icon-btn[disabled] { opacity: 0.35; cursor: default; }
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow: hidden; white-space: nowrap; font-size: 12.5px; }
+.crumb { color: var(--muted); padding: 2px 4px; border-radius: 4px; flex: none; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+button.crumb:hover { background: var(--surface-2); color: var(--ink); }
+.crumb.current { color: var(--ink); font-weight: 600; flex: 0 1 auto; }
+.crumb-sep { color: var(--faint); flex: none; }
+.nav-exit { flex: none; font-size: 12.5px; margin-left: 6px; }
+.nav-sign { cursor: default; }
+.nav-sign .arrow, .choice[aria-checked="true"].nav-sign .arrow { display: none; }
+.nav-sign .glyph { display: grid; place-items: center; width: 18px; height: 18px; }
+.nav-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 1px; }
+.nav-list:not(.nav-tools) { max-height: 196px; overflow-y: auto; }
+.nav-tools { margin-top: 2px; }
+.nav-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto 14px;
+  align-items: center;
+  column-gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  text-align: left;
+  color: var(--ink);
+}
+.nav-row:hover, .nav-row.focus { background: var(--surface-2); }
+.nav-row.focus { box-shadow: inset 3px 0 0 var(--sign-strong); }
+.nav-row .glyph { display: grid; place-items: center; color: var(--muted); }
+.nav-row.minor { grid-template-columns: 18px 1fr; color: var(--muted); }
+.nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-likely {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sign) 45%, transparent);
+  color: var(--ink);
+}
+.nav-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.nav-row .chev { color: var(--faint); display: grid; place-items: center; }
+.nav-new { display: grid; grid-template-columns: 18px 1fr; column-gap: 8px; align-items: center; padding: 4px 8px; }
+.nav-new .glyph { display: grid; place-items: center; color: var(--muted); }
+.nav-new input {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  outline: none;
+}
+.nav-new input:focus { border-color: var(--sign-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sign) 35%, transparent); }
+.nav-note { margin: 8px 8px 2px; font-size: 12.5px; color: var(--muted); }
+.nav-empty { display: flex; align-items: center; gap: 8px; padding: 12px 8px; font-size: 12.5px; color: var(--muted); }
+
 .new-folder-input {
   grid-column: 2;
   margin-top: 6px;

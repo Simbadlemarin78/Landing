@@ -8,6 +8,8 @@ export const glyphs = {
   // La flèche qui « atterrit » : le motif de l'icône de l'app.
   land: svg('<path d="M3.5 3.5l7 7"/><path d="M5.5 10.8h5.3V5.5"/><path d="M2.8 13.6h10.4"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
+  chevron: svg('<path d="M6.2 3.5L10.7 8l-4.5 4.5"/>'),
+  back: svg('<path d="M9.8 3.5L5.3 8l4.5 4.5"/>'),
   eye: svg('<path d="M1.6 8S4 3.6 8 3.6 14.4 8 14.4 8 12 12.4 8 12.4 1.6 8 1.6 8z"/><circle cx="8" cy="8" r="2.1"/>'),
   plus: svg('<path d="M8 3v10M3 8h10"/>'),
   folder: svg('<path d="M2 4.5c0-.6.4-1 1-1h3l1.5 1.5H13c.6 0 1 .4 1 1V12c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z"/>'),

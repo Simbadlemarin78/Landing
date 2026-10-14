@@ -24,7 +24,7 @@ let queue = [
   },
   {
     id: "f2", path: "C:\\Users\\Jean\\Downloads\\TD3_micro.zip", fileName: "TD3_micro.zip", stem: "TD3_micro", ext: "zip",
-    kind: "archive", size: 4_812_000, host: "moodle.hec.fr", detectedAt: Date.now(), deferred: false,
+    kind: "archive", size: 4_812_000, host: "moodle.hec.fr", detectedAt: Date.now() - 1000, deferred: false,
     names: ["TD3 micro", "TD3_micro"],
     folders: [
       { path: `${docs}${sep}HEC${sep}Cours${sep}Microéconomie`, label: "Microéconomie", trail: "Documents › HEC › Cours", reasons: [{ id: "similar_file", detail: "TD2 micro.pdf", count: null }] },
@@ -35,7 +35,7 @@ let queue = [
   {
     id: "f3", path: "C:\\Users\\Jean\\Downloads\\VSCodeUserSetup-x64-1.105.exe", fileName: "VSCodeUserSetup-x64-1.105.exe",
     stem: "VSCodeUserSetup-x64-1.105", ext: "exe", kind: "installer", size: 98_000_000, host: "code.visualstudio.com",
-    detectedAt: Date.now(), deferred: false, names: ["VSCodeUserSetup x64 1.105"],
+    detectedAt: Date.now() - 2000, deferred: false, names: ["VSCodeUserSetup x64 1.105"],
     folders: [{ path: docs, label: "Documents", trail: "", reasons: [{ id: "default", detail: null }] }],
     newFolder: { parent: docs, parentTrail: "Documents", name: "Installeurs" }, confident: false,
     sensitive: null, duplicateOf: null, status: "ready", message: null, contentStatus: "done",
@@ -95,6 +95,43 @@ function emit(event, payload) {
   for (const h of listeners.get(event) ?? []) h({ payload });
 }
 
+/** Arborescence factice pour « ouvrir un dossier ». */
+const MOCK_TREE = {
+  Factures: ["EDF", "Free", "Orange"],
+  EDF: ["2025", "2026"],
+  Cours: ["Finance d'entreprise", "Microéconomie", "Statistiques"],
+  Microéconomie: ["Cours", "Partiels", "TD"],
+  HEC: ["Cours", "Parcours Engagement"],
+  Documents: ["Administratif", "Factures", "HEC"],
+};
+const MOCK_LIKELY = { EDF: "2026", Cours: "Microéconomie", Microéconomie: "TD", Factures: "EDF" };
+
+/** @param {string} path */
+function mockFolder(path) {
+  const base = path.replace(/[\\/]+$/, "");
+  const parts = base.split(/[\\/]/);
+  const i = parts.indexOf("Documents");
+  const from = i >= 0 ? i : parts.length - 1;
+  const crumbs = parts.slice(from).map((label, k) => ({ label, path: parts.slice(0, from + k + 1).join(sep) }));
+  const name = parts[parts.length - 1];
+  const kids = (MOCK_TREE[name] ?? ["Archives"]).map((n, k) => ({
+    name: n,
+    path: `${base}${sep}${n}`,
+    files: (k * 7 + 3) % 15,
+    folders: MOCK_TREE[n] ? MOCK_TREE[n].length : 0,
+    likely: MOCK_LIKELY[name] === n,
+  }));
+  kids.sort((a, b) => Number(b.likely) - Number(a.likely));
+  return {
+    path: base,
+    label: name,
+    crumbs,
+    children: kids,
+    recent: name === "EDF" ? ["Facture EDF septembre.pdf", "Facture EDF août.pdf"] : [],
+    parent: crumbs.length >= 2 ? crumbs[crumbs.length - 2].path : null,
+  };
+}
+
 /** Page de document factice pour l'aperçu (SVG en `data:` URL). */
 function mockPage(title, subtitle) {
   const lines = Array.from({ length: 14 }, (_, i) => `<rect x="48" y="${200 + i * 26}" width="${300 - (i % 3) * 60}" height="8" rx="4" fill="#dfe3ea"/>`).join("");
@@ -111,6 +148,12 @@ export async function invoke(cmd, args) {
     case "popup_show":
       document.body.dataset.height = String(args.height);
       document.body.dataset.wide = args.wide ? "1" : "";
+      return null;
+    case "list_folder": {
+      await new Promise((r) => setTimeout(r, 120));
+      return mockFolder(args.path);
+    }
+    case "pick_folder":
       return null;
     case "preview_item": {
       const item = queue.find((i) => i.id === args.id);
