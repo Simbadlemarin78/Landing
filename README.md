@@ -23,10 +23,10 @@ npx tauri dev
 
 Voir [docs/PRODUCT.md](docs/PRODUCT.md) pour la spécification et [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) pour le fonctionnement interne.
 
-## Historique du code
+## Contribuer
 
-L'historique git est sauvegardé dans `.git-backup/landing.bundle` (mis à jour à chaque étape). Pour le récupérer dans un vrai dépôt :
-
-```powershell
-git clone .git-backup\landing.bundle landing-git
-```
+- **Tests du cœur** (logique métier, sans dépendance) : `cargo test -p landing-core`.
+- **Interface sans Rust** : servir le dossier `ui/` (`python -m http.server 8765` depuis `ui/`) et ouvrir `popup.html?mock=batch` (ou `single`, `installer`, `dup`, `welcome`, `rule`, `auto`) et `history.html?mock=1`.
+- **Règles du projet** : voir [CLAUDE.md](CLAUDE.md). En bref : jamais d'écrasement ni de suppression définitive, logique dans `crates/landing-core` avec tests, textes en français et en anglais.
+- **Aucune donnée personnelle dans le dépôt** : pas de vrais noms de fichiers, d'historique, de chemins ou de documents d'un utilisateur dans les tests ou les exemples. Inventer des exemples.
+- Une branche par changement, puis une pull request vers `main`.
